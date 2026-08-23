@@ -7,17 +7,22 @@ import {
   Clapperboard,
   Clock3,
   Film,
+  Folder,
+  FolderInput,
+  FolderPlus,
   Link2,
   ListVideo,
+  Pencil,
   Play,
   Plus,
   Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge, Button, ConfirmDialog, EmptyState, Field, Modal, TextInput } from "../components/ui";
-import { createEntity, createEpisode, createId, nowIso } from "../domain/factories";
+import { groupEpisodes } from "../domain/episodes";
+import { createEntity, createEpisode, createEpisodeFolder, createId, nowIso } from "../domain/factories";
 import { selectedCandidate } from "../domain/references";
-import type { Episode, Scene, ShowProject, TimelineItem } from "../domain/model";
+import type { Episode, EpisodeFolder, Scene, ShowProject, TimelineItem } from "../domain/model";
 import { useWorkspace } from "../state/workspace";
 
 export function EpisodeListPage({
@@ -30,9 +35,24 @@ export function EpisodeListPage({
   const { mutate } = useWorkspace();
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
+  const [newEpisodeFolderId, setNewEpisodeFolderId] = useState("");
+  const [folderEditorOpen, setFolderEditorOpen] = useState(false);
+  const [folderName, setFolderName] = useState("");
+  const [editingFolder, setEditingFolder] = useState<EpisodeFolder>();
+  const [removeFolder, setRemoveFolder] = useState<EpisodeFolder>();
+  const grouped = useMemo(() => groupEpisodes(show), [show]);
+  const folders = grouped.folders.map(({ folder }) => folder);
+
+  const openCreate = (folderId = "") => {
+    setNewEpisodeFolderId(folderId);
+    setCreateOpen(true);
+  };
 
   const submit = () => {
-    const episode = createEpisode(name, show.episodes.length + 1);
+    const validFolderId = folders.some((folder) => folder.id === newEpisodeFolderId)
+      ? newEpisodeFolderId
+      : undefined;
+    const episode = createEpisode(name, show.episodes.length + 1, validFolderId);
     mutate(
       (draft) => {
         const target = draft.shows.find((candidate) => candidate.id === show.id);
@@ -43,57 +63,210 @@ export function EpisodeListPage({
       { label: `Create ${episode.name}` },
     );
     setName("");
+    setNewEpisodeFolderId("");
     setCreateOpen(false);
     onOpenEpisode(episode.id);
   };
 
+  const openFolderEditor = (folder?: EpisodeFolder) => {
+    setEditingFolder(folder);
+    setFolderName(folder?.name ?? `Season ${folders.length + 1}`);
+    setFolderEditorOpen(true);
+  };
+
+  const saveFolder = () => {
+    const cleanName = folderName.trim();
+    if (!cleanName) return;
+    if (editingFolder) {
+      mutate(
+        (draft) => {
+          const targetShow = draft.shows.find((candidate) => candidate.id === show.id);
+          const folder = targetShow?.episodeFolders?.find((candidate) => candidate.id === editingFolder.id);
+          if (!targetShow || !folder) return;
+          folder.name = cleanName;
+          folder.updatedAt = nowIso();
+          targetShow.updatedAt = nowIso();
+        },
+        { label: `Rename folder to ${cleanName}` },
+      );
+    } else {
+      const folder = createEpisodeFolder(cleanName, folders.length);
+      mutate(
+        (draft) => {
+          const targetShow = draft.shows.find((candidate) => candidate.id === show.id);
+          if (!targetShow) return;
+          (targetShow.episodeFolders ??= []).push(folder);
+          targetShow.updatedAt = nowIso();
+        },
+        { label: `Create folder ${folder.name}` },
+      );
+    }
+    setFolderEditorOpen(false);
+    setEditingFolder(undefined);
+    setFolderName("");
+  };
+
+  const deleteFolder = (folder: EpisodeFolder) => {
+    mutate(
+      (draft) => {
+        const targetShow = draft.shows.find((candidate) => candidate.id === show.id);
+        if (!targetShow) return;
+        targetShow.episodeFolders = (targetShow.episodeFolders ?? []).filter(
+          (candidate) => candidate.id !== folder.id,
+        );
+        for (const episode of targetShow.episodes) {
+          if (episode.folderId === folder.id) delete episode.folderId;
+        }
+        targetShow.updatedAt = nowIso();
+      },
+      { label: `Delete folder ${folder.name}` },
+    );
+  };
+
+  const moveEpisode = (episodeId: string, folderId: string) => {
+    mutate(
+      (draft) => {
+        const targetShow = draft.shows.find((candidate) => candidate.id === show.id);
+        const episode = targetShow?.episodes.find((candidate) => candidate.id === episodeId);
+        if (!targetShow || !episode) return;
+        if (folderId && targetShow.episodeFolders?.some((folder) => folder.id === folderId)) {
+          episode.folderId = folderId;
+        } else {
+          delete episode.folderId;
+        }
+        episode.updatedAt = nowIso();
+        targetShow.updatedAt = nowIso();
+      },
+      { label: "Move episode" },
+    );
+  };
+
+  const renderEpisode = (episode: Episode) => {
+    const index = show.episodes.findIndex((candidate) => candidate.id === episode.id);
+    const duration = episode.timeline.reduce((total, item) => {
+      const scene = item.source === "common"
+        ? show.common.scenes.find((candidate) => candidate.id === item.sceneId)
+        : episode.library.scenes.find((candidate) => candidate.id === item.sceneId);
+      return total + (scene?.durationSeconds ?? 0);
+    }, 0);
+    const assignedFolderId = folders.some((folder) => folder.id === episode.folderId)
+      ? episode.folderId
+      : "";
+
+    return (
+      <article className="episode-card" key={episode.id}>
+        <button className="episode-card__open" onClick={() => onOpenEpisode(episode.id)}>
+          <div className="episode-card__number">E{String(index + 1).padStart(2, "0")}</div>
+          <div className="episode-card__art"><span /><Clapperboard size={25} /></div>
+          <div className="episode-card__copy">
+            <h3>{episode.name}</h3>
+            <div><span><ListVideo size={13} /> {episode.timeline.length} scenes</span><span><Clock3 size={13} /> {duration}s</span></div>
+          </div>
+          <ArrowRight size={18} />
+        </button>
+        <label className="episode-card__folder">
+          <FolderInput size={13} />
+          <span>Move to</span>
+          <select
+            aria-label={`Folder for ${episode.name}`}
+            value={assignedFolderId}
+            onChange={(event) => moveEpisode(episode.id, event.target.value)}
+          >
+            <option value="">Unfiled</option>
+            {folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}
+          </select>
+        </label>
+      </article>
+    );
+  };
+
+  const renderGroup = (title: string, episodes: Episode[], folder?: EpisodeFolder) => (
+    <section className="episode-group" key={folder?.id ?? "unfiled"}>
+      <div className="episode-group__header">
+        <div className="episode-group__title">
+          <span><Folder size={16} /></span>
+          <div><h2>{title}</h2><p>{episodes.length} episode{episodes.length === 1 ? "" : "s"}</p></div>
+        </div>
+        <div className="episode-group__actions">
+          <Button size="small" variant="ghost" onClick={() => openCreate(folder?.id)}><Plus size={14} /> Add episode</Button>
+          {folder ? <>
+            <Button size="icon" variant="ghost" aria-label={`Rename ${folder.name}`} title={`Rename ${folder.name}`} onClick={() => openFolderEditor(folder)}><Pencil size={14} /></Button>
+            <Button size="icon" variant="ghost" aria-label={`Delete ${folder.name}`} title={`Delete ${folder.name}`} onClick={() => setRemoveFolder(folder)}><Trash2 size={14} /></Button>
+          </> : null}
+        </div>
+      </div>
+      {episodes.length ? (
+        <div className="episode-grid">{episodes.map(renderEpisode)}</div>
+      ) : (
+        <div className="episode-group__empty">No episodes here yet.</div>
+      )}
+    </section>
+  );
+
   return (
     <div className="page-stack episodes-index">
       <header className="page-header">
-        <div><span className="eyebrow">Production slate</span><h1>Episodes</h1><p>Build episode-specific assets and arrange scenes into a complete timeline.</p></div>
-        <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} /> New episode</Button>
+        <div><span className="eyebrow">Production slate</span><h1>Episodes</h1><p>Organize episodes into seasons or folders, then build their assets and timelines.</p></div>
+        <div className="page-header__actions">
+          <Button onClick={() => openFolderEditor()}><FolderPlus size={16} /> New folder</Button>
+          <Button variant="primary" onClick={() => openCreate()}><Plus size={16} /> New episode</Button>
+        </div>
       </header>
-      {show.episodes.length ? (
-        <div className="episode-grid">
-          {show.episodes.map((episode, index) => {
-            const duration = episode.timeline.reduce((total, item) => {
-              const scene = item.source === "common"
-                ? show.common.scenes.find((candidate) => candidate.id === item.sceneId)
-                : episode.library.scenes.find((candidate) => candidate.id === item.sceneId);
-              return total + (scene?.durationSeconds ?? 0);
-            }, 0);
-            return (
-              <button className="episode-card" key={episode.id} onClick={() => onOpenEpisode(episode.id)}>
-                <div className="episode-card__number">E{String(index + 1).padStart(2, "0")}</div>
-                <div className="episode-card__art"><span /><Clapperboard size={25} /></div>
-                <div className="episode-card__copy">
-                  <h3>{episode.name}</h3>
-                  <div><span><ListVideo size={13} /> {episode.timeline.length} scenes</span><span><Clock3 size={13} /> {duration}s</span></div>
-                </div>
-                <ArrowRight size={18} />
-              </button>
-            );
-          })}
-          <button className="episode-card episode-card--new" onClick={() => setCreateOpen(true)}><Plus size={24} /><strong>Create another episode</strong></button>
+      {show.episodes.length || folders.length ? (
+        <div className="episode-groups">
+          {grouped.folders.map(({ folder, episodes }) => renderGroup(folder.name, episodes, folder))}
+          {grouped.unfiled.length || !folders.length ? renderGroup("Unfiled", grouped.unfiled) : null}
         </div>
       ) : (
         <EmptyState
           icon={<Film size={30} />}
           title="No episodes on the slate"
           description="Create an episode to add one-off cast and locations, arrange scenes, preview, and render."
-          action={<Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} /> Create first episode</Button>}
+          action={<div className="empty-state__button-row"><Button onClick={() => openFolderEditor()}><FolderPlus size={16} /> Create a season</Button><Button variant="primary" onClick={() => openCreate()}><Plus size={16} /> Create first episode</Button></div>}
         />
       )}
       <Modal
         open={createOpen}
-        onOpenChange={setCreateOpen}
+        onOpenChange={(open) => {
+          setCreateOpen(open);
+          if (!open) setNewEpisodeFolderId("");
+        }}
         title="Create an episode"
         description="Episode assets stay local to this episode while Common remains available by reference."
         width="small"
         footer={<><Button onClick={() => setCreateOpen(false)}>Cancel</Button><Button variant="primary" disabled={!name.trim()} onClick={submit}>Create episode <ArrowRight size={15} /></Button></>}
       >
-        <Field label="Episode name"><TextInput autoFocus value={name} placeholder={`Episode ${show.episodes.length + 1}`} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && name.trim() && submit()} /></Field>
+        <div className="modal-field-stack">
+          <Field label="Episode name"><TextInput autoFocus value={name} placeholder={`Episode ${show.episodes.length + 1}`} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && name.trim() && submit()} /></Field>
+          <Field label="Folder or season">
+            <select value={newEpisodeFolderId} onChange={(event) => setNewEpisodeFolderId(event.target.value)}>
+              <option value="">Unfiled</option>
+              {folders.map((folder) => <option value={folder.id} key={folder.id}>{folder.name}</option>)}
+            </select>
+          </Field>
+        </div>
       </Modal>
+      <Modal
+        open={folderEditorOpen}
+        onOpenChange={(open) => {
+          setFolderEditorOpen(open);
+          if (!open) setEditingFolder(undefined);
+        }}
+        title={editingFolder ? "Rename folder" : "Create a folder"}
+        description="Folders are useful for seasons, specials, or any production grouping."
+        width="small"
+        footer={<><Button onClick={() => setFolderEditorOpen(false)}>Cancel</Button><Button variant="primary" disabled={!folderName.trim()} onClick={saveFolder}>{editingFolder ? "Save name" : "Create folder"}</Button></>}
+      >
+        <Field label="Folder name"><TextInput autoFocus value={folderName} placeholder="Season 1" onChange={(event) => setFolderName(event.target.value)} onKeyDown={(event) => event.key === "Enter" && folderName.trim() && saveFolder()} /></Field>
+      </Modal>
+      <ConfirmDialog
+        open={Boolean(removeFolder)}
+        onOpenChange={(open) => !open && setRemoveFolder(undefined)}
+        title={`Delete ${removeFolder?.name ?? "folder"}?`}
+        confirmLabel="Delete folder"
+        description={<>The folder will be removed. Its {show.episodes.filter((episode) => episode.folderId === removeFolder?.id).length} episode(s) will be kept and moved to <strong>Unfiled</strong>.</>}
+        onConfirm={() => removeFolder && deleteFolder(removeFolder)}
+      />
     </div>
   );
 }
@@ -279,4 +452,3 @@ export function EpisodeTimelinePage({
     </div>
   );
 }
-

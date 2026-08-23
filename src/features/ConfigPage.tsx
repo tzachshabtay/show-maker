@@ -5,14 +5,90 @@ import { StyleReferencePreview } from "../components/MediaPreview";
 import { Badge, Button, Field } from "../components/ui";
 import { createId, nowIso } from "../domain/factories";
 import { getReferenceOptions } from "../domain/references";
-import type { ShowProject } from "../domain/model";
+import type { ShowConfig, ShowProject } from "../domain/model";
 import { saveMediaBlob } from "../platform/web/database";
 import { useWorkspace } from "../state/workspace";
+
+interface ProductionPreset {
+  id: string;
+  name: string;
+  detail: string;
+  canvas: ShowConfig["canvas"];
+  audio: ShowConfig["audio"];
+  export: ShowConfig["export"];
+}
+
+const PRODUCTION_PRESETS: ProductionPreset[] = [
+  {
+    id: "youtube-1080p",
+    name: "YouTube · 1080p",
+    detail: "16:9 delivery, 24 fps, H.264 + AAC",
+    canvas: { width: 1920, height: 1080, aspectRatio: "16:9", frameRate: 24 },
+    audio: { sampleRate: 48000, channels: "stereo" },
+    export: { container: "mp4", videoCodec: "h264", audioCodec: "aac" },
+  },
+  {
+    id: "youtube-4k",
+    name: "YouTube · 4K",
+    detail: "16:9 UHD delivery, 24 fps, H.264 + AAC",
+    canvas: { width: 3840, height: 2160, aspectRatio: "16:9", frameRate: 24 },
+    audio: { sampleRate: 48000, channels: "stereo" },
+    export: { container: "mp4", videoCodec: "h264", audioCodec: "aac" },
+  },
+  {
+    id: "vertical-social",
+    name: "Shorts / Reels / TikTok",
+    detail: "9:16 vertical, 1080 × 1920, 30 fps",
+    canvas: { width: 1080, height: 1920, aspectRatio: "9:16", frameRate: 30 },
+    audio: { sampleRate: 48000, channels: "stereo" },
+    export: { container: "mp4", videoCodec: "h264", audioCodec: "aac" },
+  },
+  {
+    id: "square-social",
+    name: "Square social",
+    detail: "1:1 feed delivery, 1080 × 1080, 30 fps",
+    canvas: { width: 1080, height: 1080, aspectRatio: "1:1", frameRate: 30 },
+    audio: { sampleRate: 48000, channels: "stereo" },
+    export: { container: "mp4", videoCodec: "h264", audioCodec: "aac" },
+  },
+  {
+    id: "spotify-video-podcast",
+    name: "Spotify · Video podcast",
+    detail: "16:9 Full HD, 30 fps, H.264 + AAC",
+    canvas: { width: 1920, height: 1080, aspectRatio: "16:9", frameRate: 30 },
+    audio: { sampleRate: 48000, channels: "stereo" },
+    export: { container: "mp4", videoCodec: "h264", audioCodec: "aac" },
+  },
+  {
+    id: "draft-hd",
+    name: "Fast preview · 720p",
+    detail: "Lightweight 16:9 review copy, 24 fps",
+    canvas: { width: 1280, height: 720, aspectRatio: "16:9", frameRate: 24 },
+    audio: { sampleRate: 48000, channels: "stereo" },
+    export: { container: "mp4", videoCodec: "h264", audioCodec: "aac" },
+  },
+];
+
+function activePreset(config: ShowConfig) {
+  return PRODUCTION_PRESETS.find(
+    (preset) =>
+      preset.canvas.width === config.canvas.width &&
+      preset.canvas.height === config.canvas.height &&
+      preset.canvas.aspectRatio === config.canvas.aspectRatio &&
+      preset.canvas.frameRate === config.canvas.frameRate &&
+      preset.audio.sampleRate === config.audio.sampleRate &&
+      preset.audio.channels === config.audio.channels &&
+      preset.export.container === config.export.container &&
+      preset.export.videoCodec === config.export.videoCodec &&
+      preset.export.audioCodec === config.export.audioCodec,
+  );
+}
 
 export function ConfigPage({ show }: { show: ShowProject }) {
   const { mutate } = useWorkspace();
   const referenceInput = useRef<HTMLInputElement>(null);
   const referenceOptions = getReferenceOptions(show, { type: "common" }, "video");
+  const selectedPreset = activePreset(show.config);
 
   const updateConfig = (
     updater: (config: ShowProject["config"]) => void,
@@ -152,6 +228,40 @@ export function ConfigPage({ show }: { show: ShowProject }) {
             <p>Output shape and technical defaults for generation and rendering.</p>
           </div>
         </div>
+        <div className="preset-picker">
+          <Field
+            label="Production preset"
+            hint="Choose a starting point, then adjust any setting below."
+          >
+            <select
+              aria-label="Production preset"
+              value={selectedPreset?.id ?? "custom"}
+              onChange={(event) => {
+                const preset = PRODUCTION_PRESETS.find(
+                  (candidate) => candidate.id === event.target.value,
+                );
+                if (!preset) return;
+                updateConfig((config) => {
+                  config.canvas = { ...preset.canvas };
+                  config.audio = { ...preset.audio };
+                  config.export = { ...preset.export };
+                }, `Apply ${preset.name} preset`);
+              }}
+            >
+              <option value="custom">Custom settings</option>
+              {PRODUCTION_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>{preset.name}</option>
+              ))}
+            </select>
+          </Field>
+          <div className="preset-picker__summary">
+            <strong>{selectedPreset?.name ?? "Custom production setup"}</strong>
+            <span>
+              {selectedPreset?.detail ??
+                `${show.config.canvas.width} × ${show.config.canvas.height} · ${show.config.canvas.frameRate} fps · ${show.config.export.videoCodec.toUpperCase()}`}
+            </span>
+          </div>
+        </div>
         <div className="settings-grid">
           <Field label="Aspect ratio">
             <select
@@ -190,6 +300,7 @@ export function ConfigPage({ show }: { show: ShowProject }) {
             >
               <option value="1280x720">1280 × 720 · HD</option>
               <option value="1920x1080">1920 × 1080 · Full HD</option>
+              <option value="2560x1440">2560 × 1440 · QHD</option>
               <option value="3840x2160">3840 × 2160 · 4K</option>
               <option value="1080x1920">1080 × 1920 · Portrait</option>
               <option value="1080x1080">1080 × 1080 · Square</option>
@@ -258,10 +369,24 @@ export function ConfigPage({ show }: { show: ShowProject }) {
               <option value="webm">WebM</option>
             </select>
           </Field>
+          <Field label="Audio codec">
+            <select
+              value={show.config.export.audioCodec}
+              onChange={(event) =>
+                updateConfig(
+                  (config) => void (config.export.audioCodec = event.target.value as "aac" | "opus"),
+                  "Change audio codec",
+                )
+              }
+            >
+              <option value="aac">AAC · Compatible</option>
+              <option value="opus">Opus · Web</option>
+            </select>
+          </Field>
         </div>
         <div className="info-strip">
           <Info size={15} />
-          Provider-specific constraints will be validated when a model is selected; these are the show’s intended master settings.
+          Presets are delivery starting points based on current platform guidance. Keep the source frame rate when possible, and customize any field for your production master.
         </div>
       </section>
 

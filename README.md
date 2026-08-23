@@ -5,8 +5,9 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 ## Current vertical slice
 
 - First-run empty show library and new-show flow
+- Show deletion with an explicit confirmation and undo support
 - Editable show and episode names
-- Show configuration with style prompt, image references, resolution, frame rate, audio, export, and provider defaults
+- Show configuration with style prompt, image references, researched production presets, resolution, frame rate, audio, export, and provider defaults
 - Common and episode-specific libraries for characters, locations, objects, music, sound effects, and scenes
 - Reusable three-candidate generation UI with parallel jobs, selection, regeneration history, and uploads
 - Character sheets, voices, and outfit variants
@@ -14,10 +15,12 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - Scene video, duration, ordered dialog lines, character assignment, director notes, and line readings
 - Context-filtered `@` reference explorer backed by stable IDs
 - Episode timelines containing local scenes and live-linked Common scenes
+- Season/folder organization with grouped navigation, moving episodes, and a safe Unfiled fallback
 - Preview/render readiness validation
 - IndexedDB autosave for structured state and uploaded preview blobs
 - Persistent undo/redo history with text-edit coalescing
 - Real OpenAI `gpt-image-2` generation for character sheets, outfits, locations, objects, and their variations
+- Deliberately divergent grounded, contrasting, and bold visual concept directions for every three-option image batch
 - Real ElevenLabs voice design previews, save-on-selection voice identities, dialog speech, music, and sound effects
 - Provider readiness surfaced in the landing page, Settings, and every generator card
 
@@ -43,6 +46,14 @@ The local Vite provider bridge reads credentials server-side from:
 It currently recognizes `OPENAI_API_KEY` and `ELEVENLABS_API_KEY`, with optional `OPENAI_IMAGE_MODEL` and `ELEVENLABS_OUTPUT_FORMAT` overrides. Set `SHOW_MAKER_SHARED_ENV_PATH` to point at a different shared environment file. No key is copied into this repository, exposed through a `VITE_*` variable, sent to browser JavaScript, or written into project history.
 
 OpenAI images use low-quality draft generation during this development pass. Each Generate action requests three billable options. ElevenLabs Voice Design produces three auditionable previews; a preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**.
+
+### Production presets
+
+The production-default dropdown includes YouTube 1080p and 4K, vertical social, square social, Spotify video podcast, and fast-preview starting points. Every underlying value stays editable; changing one makes the setup Custom.
+
+- YouTube delivery uses MP4, H.264, AAC, 48 kHz stereo, and a 16:9 canvas. YouTube recommends keeping the source frame rate, so the TV-oriented presets start at 24 fps. See [YouTube recommended upload encoding settings](https://support.google.com/youtube/answer/1722171?hl=en).
+- Vertical social uses a cross-platform 1080 × 1920, 9:16, 30 fps synthesis based on [Instagram Reels requirements](https://www.facebook.com/help/1038071743007909) and [TikTok creative guidance](https://ads.tiktok.com/business/en/creative-codes).
+- The video-podcast preset follows [Spotify's official video specifications](https://support.spotify.com/us/creators/article/video-specs/).
 
 ## Run tests and build
 

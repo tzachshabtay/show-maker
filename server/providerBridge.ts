@@ -279,7 +279,28 @@ const visualDirections: Partial<Record<GeneratorPurpose, string>> = {
     "Create the requested variation of the referenced object while preserving its recognizable identity and proportions.",
 };
 
-function composeVisualPrompt(request: GenerationRequest, optionIndex: number) {
+const visualExplorationBriefs = [
+  "Grounded anchor direction: make the most faithful, restrained interpretation of the brief with a clean, production-practical silhouette.",
+  "Contrasting direction: explore a clearly different design language within the brief. Change at least three major unspecified design choices—not merely pose, crop, expression, or camera angle.",
+  "Bold direction: pursue the most surprising credible interpretation allowed by the brief. Use a distinctly different silhouette, visual rhythm, materials, and accent palette while preserving every explicit constraint.",
+] as const;
+
+const purposeVariationFocus: Partial<Record<GeneratorPurpose, string>> = {
+  "character-sheet":
+    "The three outputs must feel like genuinely different casting/concept candidates. Vary facial geometry, body silhouette, hair treatment, costume construction, material language, and color accents wherever the user did not specify them.",
+  "outfit-image":
+    "Keep the referenced person's identity exact, but make this wardrobe concept distinct through silhouette, layering, materials, construction details, and accent colors.",
+  "location-image":
+    "Vary architectural vocabulary, spatial layout, dominant shapes, material mix, and practical-light design—not only framing or time of day.",
+  "location-variation-image":
+    "Preserve the referenced place, but explore clearly different treatments of the requested variation through camera position, staging, light, weather, activity, or set dressing.",
+  "object-image":
+    "Vary silhouette, proportions, construction logic, material hierarchy, era cues, and signature details while retaining the described function.",
+  "object-variation-image":
+    "Preserve the referenced object's recognizable identity, but make the requested variation distinctly different in treatment, condition, configuration, or presentation.",
+};
+
+export function composeVisualPrompt(request: GenerationRequest, optionIndex: number) {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
   return [
@@ -287,7 +308,9 @@ function composeVisualPrompt(request: GenerationRequest, optionIndex: number) {
     `Subject and creative brief:\n${requirePrompt(request.prompt)}`,
     style ? `Shared show style:\n${style}` : undefined,
     references?.length ? `Referenced project notes:\n${references.join("\n\n")}` : undefined,
-    `This is option ${optionIndex + 1} of 3. Make it meaningfully distinct in composition and design choices while honoring continuity.`,
+    `Concept exploration assignment for option ${optionIndex + 1} of 3:\n${visualExplorationBriefs[optionIndex] ?? visualExplorationBriefs[0]}`,
+    purposeVariationFocus[request.purpose],
+    "Treat the shared show style as the visual rendering language, not as a reason to repeat the same subject design. Honor all explicit facts and supplied identity references, but maximize variance across unspecified attributes.",
     "Do not add captions, labels, borders, contact-sheet UI, or watermarks unless the brief explicitly requests text.",
   ]
     .filter(Boolean)

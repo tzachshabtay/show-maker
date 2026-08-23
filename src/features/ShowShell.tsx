@@ -8,6 +8,7 @@ import {
   CloudOff,
   Command,
   Tv,
+  Folder,
   FolderCog,
   Layers3,
   LoaderCircle,
@@ -17,6 +18,7 @@ import {
   WandSparkles,
 } from "lucide-react";
 import type { NavigationTarget, LibraryKind, ShowProject } from "../domain/model";
+import { groupEpisodes } from "../domain/episodes";
 import { generationCount } from "../domain/queries";
 import { nowIso } from "../domain/factories";
 import { useWorkspace } from "../state/workspace";
@@ -48,6 +50,7 @@ export function ShowShell({
 }) {
   const { mutate, undo, redo, canUndo, canRedo, undoLabel, redoLabel, saveStatus } = useWorkspace();
   const jobs = generationCount(show);
+  const groupedEpisodes = groupEpisodes(show);
   const selectedEpisode = navigation.screen === "episodes" && navigation.episodeId
     ? show.episodes.find((episode) => episode.id === navigation.episodeId)
     : undefined;
@@ -194,15 +197,28 @@ export function ShowShell({
             className={navigation.screen === "episodes" && !navigation.episodeId ? "sidebar-link is-active" : "sidebar-link"}
             onClick={() => onNavigate({ screen: "episodes", showId: show.id })}
           ><Tv size={17} /><span>Episodes</span><em>{show.episodes.length}</em></button>
-          <div className="episode-sidebar-list">
-            {show.episodes.map((episode, index) => (
-              <button
-                key={episode.id}
-                className={selectedEpisode?.id === episode.id ? "is-active" : ""}
-                onClick={() => onNavigate({ screen: "episodes", showId: show.id, episodeId: episode.id, section: "timeline" })}
-              >
-                <span>E{String(index + 1).padStart(2, "0")}</span><strong>{episode.name}</strong><ChevronRight size={13} />
-              </button>
+          <div className="episode-sidebar-groups">
+            {[
+              ...groupedEpisodes.folders.map(({ folder, episodes }) => ({ id: folder.id, name: folder.name, episodes })),
+              ...(groupedEpisodes.unfiled.length ? [{ id: "unfiled", name: "Unfiled", episodes: groupedEpisodes.unfiled }] : []),
+            ].map((group) => (
+              <div className="episode-sidebar-group" key={group.id}>
+                <div className="episode-sidebar-group__label"><Folder size={11} /><span>{group.name}</span><em>{group.episodes.length}</em></div>
+                <div className="episode-sidebar-list">
+                  {group.episodes.map((episode) => {
+                    const index = show.episodes.findIndex((candidate) => candidate.id === episode.id);
+                    return (
+                      <button
+                        key={episode.id}
+                        className={selectedEpisode?.id === episode.id ? "is-active" : ""}
+                        onClick={() => onNavigate({ screen: "episodes", showId: show.id, episodeId: episode.id, section: "timeline" })}
+                      >
+                        <span>E{String(index + 1).padStart(2, "0")}</span><strong>{episode.name}</strong><ChevronRight size={13} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             ))}
           </div>
         </div>

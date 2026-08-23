@@ -4,6 +4,7 @@ import type {
   Character,
   DialogueLine,
   Episode,
+  EpisodeFolder,
   GeneratorPurpose,
   GeneratorSlot,
   LibraryEntity,
@@ -72,19 +73,32 @@ export function createShow(name: string): ShowProject {
       },
     },
     common: createEmptyLibrary(),
+    episodeFolders: [],
     episodes: [],
   };
 }
 
-export function createEpisode(name: string, number: number): Episode {
+export function createEpisode(name: string, number: number, folderId?: string): Episode {
   const timestamp = nowIso();
   return {
     id: createId("episode"),
     name: name.trim() || `Episode ${number}`,
     createdAt: timestamp,
     updatedAt: timestamp,
+    ...(folderId ? { folderId } : {}),
     library: createEmptyLibrary(),
     timeline: [],
+  };
+}
+
+export function createEpisodeFolder(name: string, position: number): EpisodeFolder {
+  const timestamp = nowIso();
+  return {
+    id: createId("episode-folder"),
+    name: name.trim() || `Season ${position + 1}`,
+    position,
+    createdAt: timestamp,
+    updatedAt: timestamp,
   };
 }
 
@@ -204,4 +218,3 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
 export function createEmptyDocument(): AppDocument {
   return { schemaVersion: 1, shows: [] };
 }
-

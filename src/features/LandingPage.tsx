@@ -7,12 +7,21 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { createShow } from "../domain/factories";
 import { useWorkspace } from "../state/workspace";
 import { useProviderStatus } from "../state/providers";
-import { Button, EmptyState, Field, Modal, TextInput } from "../components/ui";
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  Field,
+  IconButton,
+  Modal,
+  TextInput,
+} from "../components/ui";
 
 function projectStats(show: ReturnType<typeof createShow>) {
   const commonCount =
@@ -44,11 +53,13 @@ export function LandingPage({
   const { document, mutate } = useWorkspace();
   const { status, loading: providersLoading } = useProviderStatus();
   const [createOpen, setCreateOpen] = useState(false);
+  const [deleteShowId, setDeleteShowId] = useState<string>();
   const [name, setName] = useState("");
   const shows = useMemo(
     () => [...document.shows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [document.shows],
   );
+  const showToDelete = document.shows.find((show) => show.id === deleteShowId);
 
   const submit = () => {
     const project = createShow(name);
@@ -121,26 +132,40 @@ export function LandingPage({
             {shows.map((show, index) => {
               const stats = projectStats(show);
               return (
-                <button className="show-card" key={show.id} onClick={() => onOpenShow(show.id)}>
-                  <div className={`show-card__art show-card__art--${index % 4}`}>
-                    <span className="show-card__grain" />
-                    <span className="show-card__play"><Film size={20} /></span>
-                    <span className="show-card__local"><FolderOpen size={12} /> On this Mac</span>
-                  </div>
-                  <div className="show-card__body">
-                    <div className="show-card__title">
-                      <div>
-                        <h3>{show.name}</h3>
-                        <p>Edited {formatDate(show.updatedAt)}</p>
+                <article className="show-card" key={show.id}>
+                  <button
+                    type="button"
+                    className="show-card__open"
+                    onClick={() => onOpenShow(show.id)}
+                    aria-label={`Open ${show.name}`}
+                  >
+                    <div className={`show-card__art show-card__art--${index % 4}`}>
+                      <span className="show-card__grain" />
+                      <span className="show-card__play"><Film size={20} /></span>
+                      <span className="show-card__local"><FolderOpen size={12} /> On this Mac</span>
+                    </div>
+                    <div className="show-card__body">
+                      <div className="show-card__title">
+                        <div>
+                          <h3>{show.name}</h3>
+                          <p>Edited {formatDate(show.updatedAt)}</p>
+                        </div>
+                        <ArrowRight size={18} />
                       </div>
-                      <ArrowRight size={18} />
+                      <div className="show-card__stats">
+                        <span><strong>{stats.episodes}</strong> episode{stats.episodes === 1 ? "" : "s"}</span>
+                        <span><strong>{stats.commonCount}</strong> common assets</span>
+                      </div>
                     </div>
-                    <div className="show-card__stats">
-                      <span><strong>{stats.episodes}</strong> episode{stats.episodes === 1 ? "" : "s"}</span>
-                      <span><strong>{stats.commonCount}</strong> common assets</span>
-                    </div>
-                  </div>
-                </button>
+                  </button>
+                  <IconButton
+                    className="show-card__delete"
+                    label={`Delete ${show.name}`}
+                    onClick={() => setDeleteShowId(show.id)}
+                  >
+                    <X size={15} />
+                  </IconButton>
+                </article>
               );
             })}
           </div>
@@ -186,6 +211,29 @@ export function LandingPage({
           />
         </Field>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(showToDelete)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteShowId(undefined);
+        }}
+        title={showToDelete ? `Delete “${showToDelete.name}”?` : "Delete this show?"}
+        description={
+          showToDelete
+            ? <>Are you sure you want to delete <strong>{showToDelete.name}</strong> and all of its episodes and assets?</>
+            : "Are you sure you want to delete this show?"
+        }
+        confirmLabel="Delete show"
+        onConfirm={() => {
+          if (!showToDelete) return;
+          mutate(
+            (draft) => {
+              draft.shows = draft.shows.filter((show) => show.id !== showToDelete.id);
+            },
+            { label: `Delete ${showToDelete.name}` },
+          );
+        }}
+      />
     </main>
   );
 }

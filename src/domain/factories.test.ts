@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createEntity, createEpisode, createShow, createVariant } from "./factories";
+import { createEntity, createEpisode, createEpisodeFolder, createShow, createVariant } from "./factories";
 
 describe("domain factories", () => {
   it("creates a show with production-safe defaults", () => {
@@ -7,7 +7,15 @@ describe("domain factories", () => {
     expect(show.name).toBe("Signal House");
     expect(show.config.canvas).toMatchObject({ width: 1920, height: 1080, frameRate: 24 });
     expect(show.common.scenes).toEqual([]);
+    expect(show.episodeFolders).toEqual([]);
     expect(show.episodes).toEqual([]);
+  });
+
+  it("can create an episode directly inside a folder", () => {
+    const folder = createEpisodeFolder("Season 1", 0);
+    const episode = createEpisode("Pilot", 1, folder.id);
+    expect(folder.name).toBe("Season 1");
+    expect(episode.folderId).toBe(folder.id);
   });
 
   it("gives independent character sheet and voice slots", () => {
@@ -33,4 +41,3 @@ describe("domain factories", () => {
     expect(createVariant("music", 1).generator.mediaKind).toBe("audio");
   });
 });
-

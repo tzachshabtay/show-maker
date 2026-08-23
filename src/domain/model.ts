@@ -162,7 +162,14 @@ export interface TimelineItem {
   createdAt: string;
 }
 
+export interface EpisodeFolder extends BaseEntity {
+  /** User-defined ordering for season/folder groups. */
+  position: number;
+}
+
 export interface Episode extends BaseEntity {
+  /** Missing or unknown folder IDs are treated as Unfiled for schema-v1 compatibility. */
+  folderId?: string;
   library: ResourceLibrary;
   timeline: TimelineItem[];
 }
@@ -206,6 +213,8 @@ export interface ShowConfig {
 export interface ShowProject extends BaseEntity {
   config: ShowConfig;
   common: ResourceLibrary;
+  /** Optional so schema-v1 documents saved before folders continue to load unchanged. */
+  episodeFolders?: EpisodeFolder[];
   episodes: Episode[];
 }
 
