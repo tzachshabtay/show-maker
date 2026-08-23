@@ -59,6 +59,9 @@ export interface MediaCandidate {
     generatedVoiceId?: string;
     voiceId?: string;
     durationSeconds?: number;
+    conceptTitle?: string;
+    conceptBrief?: string;
+    conceptSource?: "planned" | "fallback";
     promotionStatus?: "saving" | "failed";
   };
   snapshot?: GenerationSnapshot;

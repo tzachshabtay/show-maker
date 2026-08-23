@@ -45,6 +45,9 @@ export interface ProviderGenerationOption {
   model: string;
   generatedVoiceId?: string;
   durationSeconds?: number;
+  conceptTitle?: string;
+  conceptBrief?: string;
+  conceptSource?: "planned" | "fallback";
   error?: string;
 }
 

@@ -59,8 +59,15 @@ interface SharedEnvironment {
   openAiApiKey?: string;
   elevenLabsApiKey?: string;
   openAiImageModel: string;
+  openAiConceptModel: string;
   elevenLabsOutputFormat: string;
   source: string;
+}
+
+interface CharacterConcept {
+  title: string;
+  visualBrief: string;
+  source: "planned" | "fallback";
 }
 
 interface GeneratedOption {
@@ -70,6 +77,9 @@ interface GeneratedOption {
   model: string;
   generatedVoiceId?: string;
   durationSeconds?: number;
+  conceptTitle?: string;
+  conceptBrief?: string;
+  conceptSource?: CharacterConcept["source"];
   error?: string;
 }
 
@@ -120,6 +130,10 @@ async function loadSharedEnvironment(): Promise<SharedEnvironment> {
     elevenLabsApiKey: process.env.ELEVENLABS_API_KEY ?? fileValues.ELEVENLABS_API_KEY,
     openAiImageModel:
       process.env.OPENAI_IMAGE_MODEL ?? fileValues.OPENAI_IMAGE_MODEL ?? "gpt-image-2",
+    openAiConceptModel:
+      process.env.OPENAI_CONCEPT_MODEL ??
+      fileValues.OPENAI_CONCEPT_MODEL ??
+      "gpt-5.4-mini",
     elevenLabsOutputFormat:
       process.env.ELEVENLABS_OUTPUT_FORMAT ??
       fileValues.ELEVENLABS_OUTPUT_FORMAT ??
@@ -136,7 +150,7 @@ function providerStatus(environment: SharedEnvironment) {
       openai: {
         available: Boolean(environment.openAiApiKey),
         label: "OpenAI",
-        detail: "Images and visual development",
+        detail: `Images and visual development · ${environment.openAiConceptModel} casting plans`,
         model: environment.openAiImageModel,
       },
       elevenlabs: {
@@ -285,6 +299,61 @@ const visualExplorationBriefs = [
   "Bold direction: pursue the most surprising credible interpretation allowed by the brief. Use a distinctly different silhouette, visual rhythm, materials, and accent palette while preserving every explicit constraint.",
 ] as const;
 
+const fallbackCharacterConceptPool = [
+  {
+    title: "Weathered utilitarian veteran",
+    visualBrief:
+      "Every explicit user constraint is locked and overrides this fallback. If apparent age is unspecified, use an older-adult casting lane; otherwise preserve the specified age exactly. If demeanor is unspecified, use a weathered veteran presence; otherwise preserve the specified demeanor exactly. If body build is unspecified, use a compact sturdy build; otherwise preserve the specified build exactly. If body proportions are unspecified, use a low grounded silhouette; otherwise preserve the specified proportions exactly. If facial geometry is unspecified, use an angular lived-in face with a strong brow; otherwise preserve the specified face exactly. If hair is unspecified, use close-cropped textured hair; otherwise preserve the specified hair exactly. If costume construction is unspecified, use a worn modular command uniform with a broad utility jacket; otherwise preserve the specified wardrobe exactly. If color palette is unspecified, use charcoal, oxidized-steel, and restrained amber; otherwise preserve the specified colors exactly. If material is unspecified, use matte technical fabric and worn metal; otherwise preserve the specified materials exactly. On every remaining free axis, make this a distinct person rather than the same actor in another pose.",
+  },
+  {
+    title: "Elegant technical prodigy",
+    visualBrief:
+      "Every explicit user constraint is locked and overrides this fallback. If apparent age is unspecified, use a young-adult casting lane; otherwise preserve the specified age exactly. If demeanor is unspecified, use an alert technical-prodigy presence; otherwise preserve the specified demeanor exactly. If body build is unspecified, use a lithe build; otherwise preserve the specified build exactly. If body proportions are unspecified, use a tall long-limbed silhouette; otherwise preserve the specified proportions exactly. If facial geometry is unspecified, use a soft oval face with fine features; otherwise preserve the specified face exactly. If hair is unspecified, use voluminous long curls; otherwise preserve the specified hair exactly. If costume construction is unspecified, use a sleek asymmetric command uniform with a fitted inner layer; otherwise preserve the specified wardrobe exactly. If color palette is unspecified, use ivory, cool blue, and vivid vermilion; otherwise preserve the specified colors exactly. If material is unspecified, use smooth ceramic-like panels and lightly reflective technical fabric; otherwise preserve the specified materials exactly. On every remaining free axis, make this a distinct person rather than the same actor in another pose.",
+  },
+  {
+    title: "Imposing ceremonial tactician",
+    visualBrief:
+      "Every explicit user constraint is locked and overrides this fallback. If apparent age is unspecified, use a middle-aged casting lane; otherwise preserve the specified age exactly. If demeanor is unspecified, use an imposing ceremonial-tactician presence; otherwise preserve the specified demeanor exactly. If body build is unspecified, use a broad statuesque build; otherwise preserve the specified build exactly. If body proportions are unspecified, use a strong triangular silhouette; otherwise preserve the specified proportions exactly. If facial geometry is unspecified, use a geometric face with high cheek structure; otherwise preserve the specified face exactly. If hair is unspecified, use a shaved or sculptural treatment; otherwise preserve the specified hair exactly. If costume construction is unspecified, use a formal layered command costume with a high collar and offset mantle; otherwise preserve the specified wardrobe exactly. If color palette is unspecified, use deep aubergine, burnished brass, and black; otherwise preserve the specified colors exactly. If material is unspecified, use rich woven cloth and polished hard accents; otherwise preserve the specified materials exactly. On every remaining free axis, make this a distinct person rather than the same actor in another pose.",
+  },
+] as const;
+
+const identityLockedCharacterConceptPool = [
+  {
+    title: "Identity-faithful baseline",
+    visualBrief:
+      "The supplied identity image and every explicit user fact are absolute constraints. Preserve the same person's face, facial geometry, apparent age, ancestry, skin tone, body build, proportions, hair, and recognizable silhouette exactly; do not recast or beautify them. Produce the clearest production-faithful interpretation of the brief. Change only a wardrobe, accessory, material, or presentation detail that is genuinely left unspecified.",
+  },
+  {
+    title: "Identity-safe material study",
+    visualBrief:
+      "The supplied identity image and every explicit user fact are absolute constraints. Preserve the same person's face, facial geometry, apparent age, ancestry, skin tone, body build, proportions, hair, and recognizable silhouette exactly; do not invent a new person. Where the brief leaves freedom, explore a visibly different construction, layering, surface material, or accent treatment without changing identity or any specified wardrobe fact.",
+  },
+  {
+    title: "Identity-safe presentation study",
+    visualBrief:
+      "The supplied identity image and every explicit user fact are absolute constraints. Preserve the same person's face, facial geometry, apparent age, ancestry, skin tone, body build, proportions, hair, and recognizable silhouette exactly. Use only free production-reference choices—supporting angle, stance, expression range, garment finish, or small continuity detail—to create a useful alternative while keeping the person and all specified design facts unchanged.",
+  },
+] as const;
+
+export function fallbackCharacterConceptBriefs(optionCount = 3): string[] {
+  const count = Math.min(3, Math.max(1, Math.floor(optionCount)));
+  return fallbackCharacterConceptPool.slice(0, count).map((concept) => concept.visualBrief);
+}
+
+function fallbackCharacterConcepts(
+  optionCount: number,
+  identityLocked = false,
+): CharacterConcept[] {
+  const count = Math.min(3, Math.max(1, Math.floor(optionCount)));
+  const pool = identityLocked
+    ? identityLockedCharacterConceptPool
+    : fallbackCharacterConceptPool;
+  return pool.slice(0, count).map((concept) => ({
+    ...concept,
+    source: "fallback" as const,
+  }));
+}
+
 const purposeVariationFocus: Partial<Record<GeneratorPurpose, string>> = {
   "character-sheet":
     "The three outputs must feel like genuinely different casting/concept candidates. Vary facial geometry, body silhouette, hair treatment, costume construction, material language, and color accents wherever the user did not specify them.",
@@ -300,21 +369,425 @@ const purposeVariationFocus: Partial<Record<GeneratorPurpose, string>> = {
     "Preserve the referenced object's recognizable identity, but make the requested variation distinctly different in treatment, condition, configuration, or presentation.",
 };
 
-export function composeVisualPrompt(request: GenerationRequest, optionIndex: number) {
+function referenceRoleContract(request: GenerationRequest) {
+  const styleCount = request.references?.filter((reference) => reference.role === "style").length ?? 0;
+  const identityCount = request.references?.filter((reference) => reference.role === "identity").length ?? 0;
+  if (!styleCount && !identityCount) return undefined;
+  return [
+    "Reference image contract:",
+    styleCount
+      ? `${styleCount} input${styleCount === 1 ? " is" : "s are"} named style-*: use only their rendering medium, lighting, texture, and overall art direction. Never copy a depicted person's face, body, hair, or costume from a style reference.`
+      : undefined,
+    identityCount
+      ? `${identityCount} input${identityCount === 1 ? " is" : "s are"} named identity-*: preserve the supplied subject identity and every recognizable continuity detail.`
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function composeVisualPrompt(
+  request: GenerationRequest,
+  optionIndex: number,
+  characterConceptBrief?: string,
+  allCharacterConceptBriefs?: string[],
+) {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
+  const identityLocked = request.references?.some((reference) => reference.role === "identity") ?? false;
+  const assignedCharacterBrief = request.purpose === "character-sheet"
+    ? characterConceptBrief ?? fallbackCharacterConceptBriefs(3)[optionIndex]
+    : undefined;
+  const characterMatrix = request.purpose === "character-sheet"
+    ? allCharacterConceptBriefs ?? fallbackCharacterConceptBriefs(3)
+    : undefined;
+  const conceptAssignment = assignedCharacterBrief && characterMatrix
+    ? [
+        "Shared casting matrix — use this to keep the three outputs relationally distinct:",
+        ...characterMatrix.map((brief, index) => `OPTION ${index + 1}: ${brief}`),
+        `Render OPTION ${optionIndex + 1} only. Assigned casting brief:\n${assignedCharacterBrief}`,
+        identityLocked
+          ? "An identity reference is present: preserve that person's identity, and apply contrast only to attributes the brief and reference leave free."
+          : "No identity reference is present: this option must depict a genuinely different person from the other two options—not the same actor with another pose, expression, camera angle, or costume.",
+      ].join("\n\n")
+    : undefined;
+  const variationFocus = request.purpose === "character-sheet" && identityLocked
+    ? "Identity is locked by a supplied reference. Do not vary facial geometry, apparent age, ancestry, skin tone, body shape, proportions, hair, or recognizable silhouette. Contrast only genuinely unspecified wardrobe, material, accessory, expression-range, or reference-sheet presentation choices."
+    : purposeVariationFocus[request.purpose];
   return [
     visualDirections[request.purpose] ?? "Create a polished television production reference image.",
     `Subject and creative brief:\n${requirePrompt(request.prompt)}`,
     style ? `Shared show style:\n${style}` : undefined,
     references?.length ? `Referenced project notes:\n${references.join("\n\n")}` : undefined,
-    `Concept exploration assignment for option ${optionIndex + 1} of 3:\n${visualExplorationBriefs[optionIndex] ?? visualExplorationBriefs[0]}`,
-    purposeVariationFocus[request.purpose],
-    "Treat the shared show style as the visual rendering language, not as a reason to repeat the same subject design. Honor all explicit facts and supplied identity references, but maximize variance across unspecified attributes.",
+    referenceRoleContract(request),
+    conceptAssignment ??
+      `Concept exploration assignment for option ${optionIndex + 1} of 3:\n${visualExplorationBriefs[optionIndex] ?? visualExplorationBriefs[0]}`,
+    variationFocus,
+    "Treat the shared show style as the visual rendering language, not as a reason to repeat the same subject design. Honor all explicit facts and supplied identity references. Explicit user facts are authoritative; concept-plan choices fill only unspecified attributes.",
     "Do not add captions, labels, borders, contact-sheet UI, or watermarks unless the brief explicitly requests text.",
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+const characterConceptPlannerInstructions = `You are the casting and character-concept director for an AI television production tool.
+
+Create exactly the requested number of visually concrete, mutually exclusive character candidates before any images are generated. Treat the user's creative brief, referenced project notes, and every stated appearance fact as authoritative data. Never weaken or contradict explicit age, ancestry, gender, body, hair, wardrobe, role, or story constraints. Fill only attributes the user left unspecified.
+
+When no identity image is supplied, the concepts must represent genuinely different people—not one actor in different poses, expressions, camera angles, or costumes. Make the candidates materially different across at least five available axes, including at least two person-level axes: apparent age band, gender expression, ancestry/skin tone, facial geometry, body build/proportions, hair/head treatment, demeanor, costume silhouette/construction, material language, and palette. Use casting variety thoughtfully and without stereotypes. The shared show style controls rendering language, not who the person is.
+
+Set identityDiversityPossible to true when at least two categorical identity axes are free to differ. Set it to false only when the user's explicit facts already lock nearly all person-level appearance; never use false merely to avoid making decisions for an underspecified brief. For each identityAxisCodes value, use "locked" when the user explicitly fixed that exact axis. Otherwise choose the single listed category that best matches the concept. The candidates must differ on at least two non-locked categorical identity axes pairwise whenever identityDiversityPossible is true. Use "other" only when no listed visual category honestly applies.
+
+When an identity image is supplied, preserve that person's identity and use only genuinely free design axes. Do not name real actors or copyrighted characters. Each field must contain concrete visual decisions that an image model can render; avoid vague words such as "different," "bold," or "interesting" unless followed by specific visible traits.`;
+
+interface RawCharacterConcept {
+  title?: unknown;
+  identityAxisCodes?: unknown;
+  castingIdentity?: unknown;
+  faceAndHair?: unknown;
+  bodyAndSilhouette?: unknown;
+  wardrobe?: unknown;
+  paletteAndMaterials?: unknown;
+  distinctiveDetails?: unknown;
+}
+
+const identityAxisValues = {
+  apparentAgeBand: [
+    "child",
+    "teen",
+    "young-adult",
+    "adult",
+    "middle-aged",
+    "older-adult",
+    "elderly",
+    "nonhuman",
+    "other",
+    "locked",
+  ],
+  genderPresentation: [
+    "feminine",
+    "masculine",
+    "androgynous",
+    "mixed",
+    "nonhuman",
+    "other",
+    "locked",
+  ],
+  skinToneRange: [
+    "very-light",
+    "light",
+    "medium",
+    "tan",
+    "brown",
+    "dark",
+    "very-dark",
+    "nonhuman",
+    "other",
+    "locked",
+  ],
+  facialGeometry: [
+    "angular",
+    "oval",
+    "round",
+    "square",
+    "long",
+    "heart",
+    "nonhuman",
+    "other",
+    "locked",
+  ],
+  bodySilhouette: [
+    "compact",
+    "lithe",
+    "average",
+    "broad",
+    "statuesque",
+    "heavyset",
+    "athletic",
+    "nonhuman",
+    "other",
+    "locked",
+  ],
+  hairSilhouette: [
+    "bald",
+    "shaved",
+    "close-cropped",
+    "short",
+    "medium",
+    "long-straight",
+    "long-curly",
+    "voluminous",
+    "sculptural",
+    "covered",
+    "nonhuman",
+    "other",
+    "locked",
+  ],
+} as const;
+
+type IdentityAxisName = keyof typeof identityAxisValues;
+type IdentityAxisCodes = Record<IdentityAxisName, string>;
+
+function parseIdentityAxisCodes(value: unknown): IdentityAxisCodes {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Character concept identity axis codes are missing.");
+  }
+  const source = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.entries(identityAxisValues).map(([axis, allowed]) => {
+      const candidate = source[axis];
+      if (typeof candidate !== "string" || !(allowed as readonly string[]).includes(candidate)) {
+        throw new Error(`Character concept identity axis ${axis} is invalid.`);
+      }
+      return [axis, candidate];
+    }),
+  ) as IdentityAxisCodes;
+}
+
+interface CharacterConceptResponse {
+  status?: unknown;
+  output_text?: unknown;
+  output?: Array<{
+    content?: Array<{ type?: unknown; text?: unknown; refusal?: unknown }>;
+  }>;
+}
+
+function responseOutputText(body: CharacterConceptResponse) {
+  if (typeof body.output_text === "string" && body.output_text.trim()) {
+    return body.output_text.trim();
+  }
+  const chunks: string[] = [];
+  for (const output of body.output ?? []) {
+    for (const content of output.content ?? []) {
+      if (content.type === "refusal") {
+        throw new Error(
+          typeof content.refusal === "string" && content.refusal.trim()
+            ? `Character concept planning was refused: ${content.refusal.trim().slice(0, 240)}`
+            : "Character concept planning was refused.",
+        );
+      }
+      if (content.type === "output_text" && typeof content.text === "string") {
+        chunks.push(content.text);
+      }
+    }
+  }
+  const text = chunks.join("\n").trim();
+  if (!text) throw new Error("OpenAI returned no character concept plan.");
+  return text;
+}
+
+function conceptText(value: unknown, label: string, maximum = 700) {
+  if (typeof value !== "string") throw new Error(`Character concept ${label} is missing.`);
+  const text = value.trim();
+  if (text.length < 3 || text.length > maximum) {
+    throw new Error(`Character concept ${label} is not usable.`);
+  }
+  return text;
+}
+
+function normalizeConceptFingerprint(value: string) {
+  return value
+    .normalize("NFKC")
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+export function parseCharacterConceptResponse(
+  value: unknown,
+  originalPrompt: string,
+  optionCount: number,
+): CharacterConcept[] {
+  const body = value as CharacterConceptResponse;
+  if (body.status !== undefined && body.status !== "completed") {
+    throw new Error(`Character concept planning ended with status ${String(body.status)}.`);
+  }
+  const parsed = JSON.parse(responseOutputText(body)) as {
+    lockedFacts?: unknown;
+    identityDiversityPossible?: unknown;
+    concepts?: RawCharacterConcept[];
+  };
+  if (!Array.isArray(parsed.concepts) || parsed.concepts.length !== optionCount) {
+    throw new Error("OpenAI returned the wrong number of character concepts.");
+  }
+  if (typeof parsed.identityDiversityPossible !== "boolean") {
+    throw new Error("OpenAI did not classify the available identity diversity.");
+  }
+  const plannedLockedFacts = typeof parsed.lockedFacts === "string"
+    ? parsed.lockedFacts.trim()
+    : "";
+  const lockedFacts = plannedLockedFacts
+    ? plannedLockedFacts.slice(0, 1000)
+    : `Every explicit fact in the original creative brief: ${requirePrompt(originalPrompt).slice(0, 850)}`;
+  const validated = parsed.concepts.map((raw) => ({
+    title: conceptText(raw.title, "title", 100),
+    identityAxisCodes: parseIdentityAxisCodes(raw.identityAxisCodes),
+    castingIdentity: conceptText(raw.castingIdentity, "casting identity"),
+    faceAndHair: conceptText(raw.faceAndHair, "face and hair"),
+    bodyAndSilhouette: conceptText(raw.bodyAndSilhouette, "body and silhouette"),
+    wardrobe: conceptText(raw.wardrobe, "wardrobe"),
+    paletteAndMaterials: conceptText(raw.paletteAndMaterials, "palette and materials"),
+    distinctiveDetails: conceptText(raw.distinctiveDetails, "distinctive details"),
+  }));
+  if (parsed.identityDiversityPossible) {
+    for (let left = 0; left < validated.length; left += 1) {
+      for (let right = left + 1; right < validated.length; right += 1) {
+        const differentIdentityAxes = (Object.keys(identityAxisValues) as IdentityAxisName[])
+          .filter((axis) => {
+            const leftValue = validated[left].identityAxisCodes[axis];
+            const rightValue = validated[right].identityAxisCodes[axis];
+            return !["locked", "other"].includes(leftValue) &&
+              !["locked", "other"].includes(rightValue) &&
+              leftValue !== rightValue;
+          }).length;
+        if (differentIdentityAxes < 2) {
+          throw new Error("OpenAI returned character concepts without enough person-level variance.");
+        }
+      }
+    }
+  }
+  const concepts = validated.map((raw) => {
+    const title = raw.title;
+    const identityAxisSummary = (Object.entries(raw.identityAxisCodes) as Array<[
+      IdentityAxisName,
+      string,
+    ]>)
+      .map(([axis, code]) => `${axis}: ${code}`)
+      .join("; ");
+    const visualBrief = [
+      `Preserve these explicit user constraints in full: ${lockedFacts}`,
+      `Structured identity axes for this candidate: ${identityAxisSummary}.`,
+      `Casting identity and demeanor: ${raw.castingIdentity}`,
+      `Facial design and hair/head treatment: ${raw.faceAndHair}`,
+      `Body build, proportions, and silhouette: ${raw.bodyAndSilhouette}`,
+      `Command costume and wardrobe construction: ${raw.wardrobe}`,
+      `Color palette and materials: ${raw.paletteAndMaterials}`,
+      `Distinctive visible details: ${raw.distinctiveDetails}`,
+      "Every concept-plan choice applies only where the user did not already specify that attribute.",
+    ].join(" ");
+    return { title, visualBrief, source: "planned" as const };
+  });
+  const titles = new Set(concepts.map((concept) => normalizeConceptFingerprint(concept.title)));
+  const briefs = new Set(concepts.map((concept) => normalizeConceptFingerprint(concept.visualBrief)));
+  if (titles.size !== optionCount || briefs.size !== optionCount) {
+    throw new Error("OpenAI returned duplicate character concepts.");
+  }
+  return concepts;
+}
+
+async function planCharacterConcepts(
+  environment: SharedEnvironment,
+  request: GenerationRequest,
+  optionCount: number,
+): Promise<CharacterConcept[]> {
+  if (!environment.openAiApiKey) {
+    throw new Error("OpenAI key is unavailable for character concept planning.");
+  }
+  const identityLocked = request.references?.some((reference) => reference.role === "identity") ?? false;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25_000);
+  let response: Response;
+  try {
+    response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${environment.openAiApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: environment.openAiConceptModel,
+        store: false,
+        reasoning: { effort: "none" },
+        max_output_tokens: 1600,
+        instructions: characterConceptPlannerInstructions,
+        input: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: [
+                  `Create ${optionCount} character concepts.`,
+                  `Identity image supplied: ${identityLocked ? "yes—lock the person" : "no—cast different people"}.`,
+                  `USER CREATIVE BRIEF:\n${requirePrompt(request.prompt)}`,
+                  request.stylePrompt?.trim()
+                    ? `SHARED RENDERING STYLE (not identity):\n${request.stylePrompt.trim()}`
+                    : undefined,
+                  request.referenceText?.length
+                    ? `REFERENCED PROJECT NOTES:\n${request.referenceText.filter(Boolean).join("\n\n")}`
+                    : undefined,
+                ]
+                  .filter(Boolean)
+                  .join("\n\n"),
+              },
+            ],
+          },
+        ],
+        text: {
+          format: {
+            type: "json_schema",
+            name: "character_concepts",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: {
+                lockedFacts: { type: "string" },
+                identityDiversityPossible: { type: "boolean" },
+                concepts: {
+                  type: "array",
+                  minItems: optionCount,
+                  maxItems: optionCount,
+                  items: {
+                    type: "object",
+                    properties: {
+                      title: { type: "string" },
+                      identityAxisCodes: {
+                        type: "object",
+                        properties: Object.fromEntries(
+                          Object.entries(identityAxisValues).map(([axis, values]) => [
+                            axis,
+                            { type: "string", enum: values },
+                          ]),
+                        ),
+                        required: Object.keys(identityAxisValues),
+                        additionalProperties: false,
+                      },
+                      castingIdentity: { type: "string" },
+                      faceAndHair: { type: "string" },
+                      bodyAndSilhouette: { type: "string" },
+                      wardrobe: { type: "string" },
+                      paletteAndMaterials: { type: "string" },
+                      distinctiveDetails: { type: "string" },
+                    },
+                    required: [
+                      "title",
+                      "identityAxisCodes",
+                      "castingIdentity",
+                      "faceAndHair",
+                      "bodyAndSilhouette",
+                      "wardrobe",
+                      "paletteAndMaterials",
+                      "distinctiveDetails",
+                    ],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["lockedFacts", "identityDiversityPossible", "concepts"],
+              additionalProperties: false,
+            },
+          },
+        },
+      }),
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  await assertUpstream(response, "OpenAI concept planner");
+  const body = (await response.json()) as CharacterConceptResponse;
+  return parseCharacterConceptResponse(body, request.prompt, optionCount);
 }
 
 function decodeReference(reference: ProviderReference) {
@@ -332,6 +805,8 @@ async function generateOpenAiOption(
   environment: SharedEnvironment,
   request: GenerationRequest,
   optionIndex: number,
+  characterConcept?: CharacterConcept,
+  allCharacterConcepts?: CharacterConcept[],
 ): Promise<GeneratedOption> {
   if (!environment.openAiApiKey) {
     throw new HttpError("OpenAI key was not found in the AI Assets Library environment.", 503);
@@ -342,7 +817,12 @@ async function generateOpenAiOption(
   }
   const requestBody = {
     model: environment.openAiImageModel,
-    prompt: composeVisualPrompt(request, optionIndex),
+    prompt: composeVisualPrompt(
+      request,
+      optionIndex,
+      characterConcept?.visualBrief,
+      allCharacterConcepts?.map((concept) => concept.visualBrief),
+    ),
     n: 1,
     size: imageSize(request.canvas),
     quality: "low",
@@ -386,6 +866,9 @@ async function generateOpenAiOption(
     mimeType: "image/webp",
     provider: "openai",
     model: environment.openAiImageModel,
+    conceptTitle: characterConcept?.title,
+    conceptBrief: characterConcept?.visualBrief,
+    conceptSource: characterConcept?.source,
   };
 }
 
@@ -543,11 +1026,19 @@ async function generateElevenLabsAudioOption(
   return isMusic ? withMusicLimit(execute) : execute();
 }
 
-function optionError(provider: GeneratedOption["provider"], model: string, error: unknown): GeneratedOption {
+function optionError(
+  provider: GeneratedOption["provider"],
+  model: string,
+  error: unknown,
+  concept?: CharacterConcept,
+): GeneratedOption {
   return {
     provider,
     model,
     error: error instanceof Error ? error.message : "Generation failed.",
+    conceptTitle: concept?.title,
+    conceptBrief: concept?.visualBrief,
+    conceptSource: concept?.source,
   };
 }
 
@@ -563,15 +1054,45 @@ async function generateOptions(
     return generateVoiceOptions(environment, request, optionCount);
   }
   if (request.purpose.endsWith("image") || request.purpose === "character-sheet") {
+    let characterConcepts: CharacterConcept[] | undefined;
+    if (request.purpose === "character-sheet") {
+      const identityLocked = request.references?.some(
+        (reference) => reference.role === "identity",
+      ) ?? false;
+      if (identityLocked) {
+        characterConcepts = fallbackCharacterConcepts(optionCount, true);
+      } else {
+        try {
+          characterConcepts = await planCharacterConcepts(environment, request, optionCount);
+        } catch (error) {
+          characterConcepts = fallbackCharacterConcepts(optionCount);
+          console.warn(
+            "Show Maker used local character concept fallbacks:",
+            error instanceof Error ? error.message : "Concept planning failed.",
+          );
+        }
+      }
+    }
     const settled = await Promise.allSettled(
       Array.from({ length: optionCount }, (_, index) =>
-        generateOpenAiOption(environment, request, index),
+        generateOpenAiOption(
+          environment,
+          request,
+          index,
+          characterConcepts?.[index],
+          characterConcepts,
+        ),
       ),
     );
-    return settled.map((result) =>
+    return settled.map((result, index) =>
       result.status === "fulfilled"
         ? result.value
-        : optionError("openai", environment.openAiImageModel, result.reason),
+        : optionError(
+            "openai",
+            environment.openAiImageModel,
+            result.reason,
+            characterConcepts?.[index],
+          ),
     );
   }
   const settled = await Promise.allSettled(

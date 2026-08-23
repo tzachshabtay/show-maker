@@ -20,7 +20,7 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - IndexedDB autosave for structured state and uploaded preview blobs
 - Persistent undo/redo history with text-edit coalescing
 - Real OpenAI `gpt-image-2` generation for character sheets, outfits, locations, objects, and their variations
-- Deliberately divergent grounded, contrasting, and bold visual concept directions for every three-option image batch
+- Prompt-specific casting plans that give base character-sheet options distinct faces, builds, hair, silhouettes, costumes, and palettes while preserving explicit constraints
 - Real ElevenLabs voice design previews, save-on-selection voice identities, dialog speech, music, and sound effects
 - Provider readiness surfaced in the landing page, Settings, and every generator card
 
@@ -43,9 +43,9 @@ The local Vite provider bridge reads credentials server-side from:
 ../AI Assets Library/demos/space-invaders/.env
 ```
 
-It currently recognizes `OPENAI_API_KEY` and `ELEVENLABS_API_KEY`, with optional `OPENAI_IMAGE_MODEL` and `ELEVENLABS_OUTPUT_FORMAT` overrides. Set `SHOW_MAKER_SHARED_ENV_PATH` to point at a different shared environment file. No key is copied into this repository, exposed through a `VITE_*` variable, sent to browser JavaScript, or written into project history.
+It currently recognizes `OPENAI_API_KEY` and `ELEVENLABS_API_KEY`, with optional `OPENAI_IMAGE_MODEL`, `OPENAI_CONCEPT_MODEL`, and `ELEVENLABS_OUTPUT_FORMAT` overrides. The character casting planner defaults to `gpt-5.4-mini`. Set `SHOW_MAKER_SHARED_ENV_PATH` to point at a different shared environment file. No key is copied into this repository, exposed through a `VITE_*` variable, sent to browser JavaScript, or written into project history.
 
-OpenAI images use low-quality draft generation during this development pass. Each Generate action requests three billable options. ElevenLabs Voice Design produces three auditionable previews; a preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**.
+OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by three billable image requests; other image generators request three image options directly. ElevenLabs Voice Design produces three auditionable previews; a preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**.
 
 ### Production presets
 

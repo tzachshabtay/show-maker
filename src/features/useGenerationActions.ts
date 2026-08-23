@@ -133,6 +133,11 @@ function referenceText(
   ];
   for (const slot of referencedSlots) {
     const candidate = selectedCandidate(slot);
+    if (candidate?.provider?.conceptBrief) {
+      values.push(
+        `Selected visual concept${candidate.provider.conceptTitle ? ` (${candidate.provider.conceptTitle})` : ""}: ${candidate.provider.conceptBrief}`,
+      );
+    }
     const sourceDescription = candidate?.snapshot?.prompt.trim();
     if (sourceDescription) values.push(sourceDescription);
     else if (candidate?.fileName || candidate?.label) {
@@ -228,8 +233,18 @@ export function useGenerationActions(showId: string) {
                 const slot = findGeneratorSlot(show as ShowProject, slotId);
                 const target = slot ? candidateInSlot(slot, candidate.id) : undefined;
                 if (!slot || !target) return;
+                if (option?.conceptTitle) target.label = option.conceptTitle;
                 target.status = "failed";
                 target.errorMessage = option?.error ?? "The provider returned no media for this option.";
+                if (option) {
+                  target.provider = {
+                    id: option.provider,
+                    model: option.model,
+                    conceptTitle: option.conceptTitle,
+                    conceptBrief: option.conceptBrief,
+                    conceptSource: option.conceptSource,
+                  };
+                }
                 finishBatch(slot, batchId);
               });
               return;
@@ -245,15 +260,19 @@ export function useGenerationActions(showId: string) {
               const target = slot ? candidateInSlot(slot, candidate.id) : undefined;
               if (!slot || !target) return;
               target.status = "complete";
+              target.label = option.conceptTitle ?? target.label;
               target.blobId = blobId;
               target.mimeType = option.mimeType;
               target.byteLength = blob.size;
-              target.fileName = `${context?.ownerName ?? currentSlot.purpose} · Option ${index + 1}`;
+              target.fileName = `${context?.ownerName ?? currentSlot.purpose} · ${option.conceptTitle ?? `Option ${index + 1}`}`;
               target.provider = {
                 id: option.provider,
                 model: option.model,
                 generatedVoiceId: option.generatedVoiceId,
                 durationSeconds: option.durationSeconds,
+                conceptTitle: option.conceptTitle,
+                conceptBrief: option.conceptBrief,
+                conceptSource: option.conceptSource,
               };
               target.errorMessage = undefined;
               finishBatch(slot, batchId);

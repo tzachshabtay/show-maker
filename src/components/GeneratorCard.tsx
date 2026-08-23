@@ -139,14 +139,18 @@ export function GeneratorCard({
 
       {batch ? (
         <div className="candidate-grid">
-          {batch.candidates.map((candidate, index) => {
+          {batch.candidates.map((candidate) => {
             const selected = slot.selectedCandidateId === candidate.id;
             return (
-              <article className={`candidate ${selected ? "is-selected" : ""}`} key={candidate.id}>
+              <article
+                className={`candidate ${selected ? "is-selected" : ""}`}
+                key={candidate.id}
+                title={candidate.provider?.conceptBrief}
+              >
                 <div className="candidate__preview"><MediaPreview candidate={candidate} /></div>
                 <div className="candidate__footer">
                   <div>
-                    <strong>{candidate.source === "uploaded" ? candidate.fileName : `Option ${index + 1}`}</strong>
+                    <strong>{candidate.source === "uploaded" ? candidate.fileName : candidate.label}</strong>
                     <small title={candidate.errorMessage ?? candidate.provider?.model}>
                       {candidate.provider?.promotionStatus === "saving"
                         ? "Saving voice to ElevenLabs…"
