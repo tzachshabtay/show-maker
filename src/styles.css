@@ -1122,7 +1122,7 @@ select:focus {
 .media-preview--failed strong { font-size: 9px; }
 .media-preview--failed span { display: -webkit-box; overflow: hidden; max-width: 240px; color: #c98782; font-size: 7px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
 .media-preview--audio { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 10px; background: linear-gradient(135deg, #253036, #13181b); }
-.media-preview--audio audio { width: 100%; height: 28px; }
+.media-preview--audio audio { width: 100%; height: 40px; min-height: 40px; flex: 0 0 40px; }
 .mock-waveform { position: relative; z-index: 1; display: flex; width: 80%; height: 36px; align-items: center; justify-content: center; gap: 2px; }
 .mock-waveform i { width: 2px; min-height: 3px; border-radius: 2px; background: rgba(255,255,255,.55); }
 .generator-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
