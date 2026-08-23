@@ -10,7 +10,7 @@ import {
 } from "react";
 import { produce, type Draft } from "immer";
 import type { AppDocument, ShowProject, WorkspaceHistory } from "../domain/model";
-import { createEmptyDocument } from "../domain/factories";
+import { createEmptyDocument, createShowLanguage } from "../domain/factories";
 import { forEachGeneratorSlot } from "../domain/queries";
 import { loadWorkspace, saveWorkspace } from "../platform/web/database";
 
@@ -104,6 +104,32 @@ function recoverInterruptedHistory(history: WorkspaceHistory): WorkspaceHistory 
   };
 }
 
+export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHistory {
+  const migrateDocument = (document: AppDocument) =>
+    produce(document, (draft) => {
+      draft.schemaVersion = 2;
+      for (const show of draft.shows) {
+        const language = show.config.language;
+        const code = language?.code === "he" ? "he" : "en";
+        if (!language || typeof language.voicePreviewText !== "string") {
+          show.config.language = createShowLanguage(code);
+        }
+      }
+    });
+
+  return recoverInterruptedHistory({
+    past: history.past.map((entry) => ({
+      ...entry,
+      document: migrateDocument(entry.document),
+    })),
+    present: migrateDocument(history.present),
+    future: history.future.map((entry) => ({
+      ...entry,
+      document: migrateDocument(entry.document),
+    })),
+  });
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [history, setHistory] = useState<WorkspaceHistory>(emptyHistory);
   const [hydrated, setHydrated] = useState(false);
@@ -115,8 +141,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     loadWorkspace()
       .then((stored) => {
         if (cancelled) return;
-        if (stored?.present?.schemaVersion === 1) {
-          setHistory(recoverInterruptedHistory(stored));
+        const storedVersion = Number(stored?.present?.schemaVersion);
+        if (stored && (storedVersion === 1 || storedVersion === 2)) {
+          setHistory(migrateWorkspaceHistory(stored));
         }
         setHydrated(true);
         setSaveStatus("saved");

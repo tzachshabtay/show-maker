@@ -148,13 +148,25 @@ export function GeneratorCard({
                 title={candidate.provider?.conceptBrief}
               >
                 <div className="candidate__preview"><MediaPreview candidate={candidate} /></div>
+                {candidate.provider?.previewText ? (
+                  <div className="candidate__transcript" dir="auto">
+                    <span>
+                      {candidate.provider.languageCode === "he" ? "עברית" : "Audition text"}
+                    </span>
+                    <p>{candidate.provider.previewText}</p>
+                  </div>
+                ) : null}
                 <div className="candidate__footer">
                   <div>
                     <strong>{candidate.source === "uploaded" ? candidate.fileName : candidate.label}</strong>
                     <small title={candidate.errorMessage ?? candidate.provider?.model}>
                       {candidate.provider?.promotionStatus === "saving"
                         ? "Saving voice to ElevenLabs…"
-                        : candidate.errorMessage ?? candidate.provider?.model ?? candidate.status}
+                        : candidate.errorMessage ?? (
+                          candidate.provider?.conceptSource === "fallback"
+                            ? `${candidate.provider.model} · fallback casting plan`
+                            : candidate.provider?.model ?? candidate.status
+                        )}
                     </small>
                   </div>
                   <Button

@@ -113,6 +113,7 @@ export function PromptEditor({
         <textarea
           ref={textareaRef}
           className="text-area"
+          dir="auto"
           value={value.text}
           rows={rows}
           placeholder={placeholder}
@@ -214,4 +215,3 @@ export function PromptEditor({
     </div>
   );
 }
-

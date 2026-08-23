@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createEntity, createEpisode, createShow } from "./factories";
+import {
+  createEntity,
+  createEpisode,
+  createGeneratorSlot,
+  createShow,
+} from "./factories";
 import type { Character, MediaCandidate, Scene } from "./model";
-import { getReferenceOptions } from "./references";
+import { getReferenceOptions, imageReferenceRole } from "./references";
 
 function selectMockCandidate(character: Character) {
   const option: MediaCandidate = {
@@ -89,3 +94,60 @@ describe("reference explorer projection", () => {
   });
 });
 
+describe("image reference roles", () => {
+  it("treats an explicit character-sheet reference as content for object and location generation", () => {
+    const characterSheet = createGeneratorSlot("character-sheet", "image");
+
+    expect(
+      imageReferenceRole(
+        createGeneratorSlot("object-image", "image"),
+        characterSheet,
+        false,
+      ),
+    ).toBe("content");
+    expect(
+      imageReferenceRole(
+        createGeneratorSlot("location-image", "image"),
+        characterSheet,
+        false,
+      ),
+    ).toBe("content");
+  });
+
+  it("uses an explicit sheet reference as character identity only for a character sheet", () => {
+    expect(
+      imageReferenceRole(
+        createGeneratorSlot("character-sheet", "image"),
+        createGeneratorSlot("character-sheet", "image"),
+        false,
+      ),
+    ).toBe("character-identity");
+  });
+
+  it("uses the implicit base character sheet as outfit identity", () => {
+    expect(
+      imageReferenceRole(
+        createGeneratorSlot("outfit-image", "image"),
+        createGeneratorSlot("character-sheet", "image"),
+        true,
+      ),
+    ).toBe("character-identity");
+  });
+
+  it("uses implicit location and object bases for continuity", () => {
+    expect(
+      imageReferenceRole(
+        createGeneratorSlot("location-variation-image", "image"),
+        createGeneratorSlot("location-image", "image"),
+        true,
+      ),
+    ).toBe("continuity");
+    expect(
+      imageReferenceRole(
+        createGeneratorSlot("object-variation-image", "image"),
+        createGeneratorSlot("object-image", "image"),
+        true,
+      ),
+    ).toBe("continuity");
+  });
+});

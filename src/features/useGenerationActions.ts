@@ -12,7 +12,7 @@ import {
   findGeneratorSlot,
   resolveTextReference,
 } from "../domain/queries";
-import { selectedCandidate } from "../domain/references";
+import { imageReferenceRole, selectedCandidate } from "../domain/references";
 import {
   base64ToBlob,
   blobToBase64,
@@ -73,25 +73,29 @@ async function resolveImageReferences(
   const references: GenerationReferencePayload[] = [];
   const usedBlobIds = new Set<string>();
 
-  const referencedSlotIds = [
-    ...(context?.implicitReferenceSlots.map((referenceSlot) => referenceSlot.id) ?? []),
-    ...prompt.referenceIds
-      .filter((id) => id.startsWith("slot:"))
-      .map((id) => id.slice(5)),
-  ];
-  for (const referencedSlotId of new Set(referencedSlotIds)) {
-    const referencedSlot = findGeneratorSlot(show, referencedSlotId);
+  const addSlotReference = async (referencedSlot: GeneratorSlot, implicit: boolean) => {
     const candidate = referencedSlot ? selectedCandidate(referencedSlot) : undefined;
-    if (!candidate?.blobId || usedBlobIds.has(candidate.blobId)) continue;
+    if (!candidate?.blobId || usedBlobIds.has(candidate.blobId)) return;
     const payload = await referencePayload(
       candidate.blobId,
       candidate.fileName ?? candidate.label,
-      "identity",
+      imageReferenceRole(slot, referencedSlot, implicit),
     );
     if (payload) {
       references.push(payload);
       usedBlobIds.add(candidate.blobId);
     }
+  };
+
+  for (const referencedSlot of context?.implicitReferenceSlots ?? []) {
+    await addSlotReference(referencedSlot, true);
+  }
+  const explicitSlotIds = prompt.referenceIds
+    .filter((id) => id.startsWith("slot:"))
+    .map((id) => id.slice(5));
+  for (const referencedSlotId of new Set(explicitSlotIds)) {
+    const referencedSlot = findGeneratorSlot(show, referencedSlotId);
+    if (referencedSlot) await addSlotReference(referencedSlot, false);
   }
 
   for (const styleReference of show.config.styleReferences) {
@@ -165,6 +169,9 @@ export function useGenerationActions(showId: string) {
         referenceIds: [...prompt.referenceIds],
         stylePrompt: currentShow.config.stylePrompt.text,
         styleReferenceIds: currentShow.config.styleReferences.map((reference) => reference.id),
+        languageCode: currentShow.config.language?.code ?? "en",
+        voicePreviewText: currentShow.config.language?.voicePreviewText ?? "",
+        explorationKey: batchId,
         configRevision: currentShow.config.revision,
         capturedAt: timestamp,
       };
@@ -221,6 +228,9 @@ export function useGenerationActions(showId: string) {
           voiceId: voiceCandidate?.provider?.voiceId,
           speechText: context?.dialogue?.spokenText,
           direction: context?.dialogue?.direction,
+          languageCode: currentShow.config.language?.code ?? "en",
+          voicePreviewText: currentShow.config.language?.voicePreviewText ?? "",
+          explorationKey: batchId,
         });
 
         await Promise.all(
@@ -243,6 +253,8 @@ export function useGenerationActions(showId: string) {
                     conceptTitle: option.conceptTitle,
                     conceptBrief: option.conceptBrief,
                     conceptSource: option.conceptSource,
+                    previewText: option.previewText,
+                    languageCode: option.languageCode,
                   };
                 }
                 finishBatch(slot, batchId);
@@ -273,6 +285,8 @@ export function useGenerationActions(showId: string) {
                 conceptTitle: option.conceptTitle,
                 conceptBrief: option.conceptBrief,
                 conceptSource: option.conceptSource,
+                previewText: option.previewText,
+                languageCode: option.languageCode,
               };
               target.errorMessage = undefined;
               finishBatch(slot, batchId);

@@ -1,9 +1,9 @@
-import { ImagePlus, Info, SlidersHorizontal, Trash2, Upload } from "lucide-react";
+import { ImagePlus, Info, Languages, SlidersHorizontal, Trash2, Upload } from "lucide-react";
 import { useRef } from "react";
 import { PromptEditor } from "../components/PromptEditor";
 import { StyleReferencePreview } from "../components/MediaPreview";
 import { Badge, Button, Field } from "../components/ui";
-import { createId, nowIso } from "../domain/factories";
+import { createId, createShowLanguage, nowIso } from "../domain/factories";
 import { getReferenceOptions } from "../domain/references";
 import type { ShowConfig, ShowProject } from "../domain/model";
 import { saveMediaBlob } from "../platform/web/database";
@@ -89,6 +89,7 @@ export function ConfigPage({ show }: { show: ShowProject }) {
   const referenceInput = useRef<HTMLInputElement>(null);
   const referenceOptions = getReferenceOptions(show, { type: "common" }, "video");
   const selectedPreset = activePreset(show.config);
+  const language = show.config.language ?? createShowLanguage();
 
   const updateConfig = (
     updater: (config: ShowProject["config"]) => void,
@@ -218,6 +219,65 @@ export function ConfigPage({ show }: { show: ShowProject }) {
             <small>PNG, JPEG, or WebP. You can add several.</small>
           </button>
         )}
+      </section>
+
+      <section className="panel panel--padded">
+        <div className="panel-heading">
+          <span className="panel-heading__icon"><Languages size={18} /></span>
+          <div>
+            <h2>Language &amp; voice</h2>
+            <p>Sets the spoken language and the known script used to audition new character voices.</p>
+          </div>
+        </div>
+        <div className="language-config-grid">
+          <Field
+            label="Show language"
+            hint="Used for voice design, dialog pronunciation, and any explicitly requested vocals."
+          >
+            <select
+              aria-label="Show language"
+              value={language.code}
+              onChange={(event) => {
+                const code = event.target.value as ShowProject["config"]["language"]["code"];
+                updateConfig(
+                  (config) => void (config.language = createShowLanguage(code)),
+                  `Change show language to ${code === "he" ? "Hebrew" : "English"}`,
+                );
+              }}
+            >
+              <option value="en">English</option>
+              <option value="he">עברית · Hebrew</option>
+            </select>
+          </Field>
+          <Field
+            label="Voice audition script"
+            hint="Every voice option reads this same text, so you can compare delivery instead of guessing the language."
+          >
+            <textarea
+              className="text-area voice-preview-text"
+              dir="auto"
+              rows={5}
+              value={language.voicePreviewText}
+              onChange={(event) => {
+                const voicePreviewText = event.target.value;
+                updateConfig(
+                  (config) => void (config.language.voicePreviewText = voicePreviewText),
+                  "Edit voice audition script",
+                  `show:${show.id}:voice-preview-text`,
+                );
+              }}
+            />
+            <span
+              className={`voice-preview-count ${language.voicePreviewText.trim().length < 100 || language.voicePreviewText.trim().length > 1000 ? "is-invalid" : ""}`}
+            >
+              {language.voicePreviewText.trim().length} / 100–1000 characters
+            </span>
+          </Field>
+        </div>
+        <div className="info-strip">
+          <Info size={15} />
+          This setting does not translate prompts or dialog. Write the episode in the selected language; Show Maker sends that language explicitly to supported speech models.
+        </div>
       </section>
 
       <section className="panel panel--padded">

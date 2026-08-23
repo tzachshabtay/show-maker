@@ -9,6 +9,11 @@ export const LIBRARY_KINDS = [
 
 export type LibraryKind = (typeof LIBRARY_KINDS)[number];
 export type MediaKind = "image" | "audio" | "video" | "voice";
+export type GenerationReferenceRole =
+  | "style"
+  | "character-identity"
+  | "continuity"
+  | "content";
 export type GeneratorPurpose =
   | "character-sheet"
   | "character-voice"
@@ -34,6 +39,12 @@ export interface GenerationSnapshot {
   referenceIds: string[];
   stylePrompt: string;
   styleReferenceIds: string[];
+  /** Optional on batches created before schema v2. */
+  languageCode?: ShowLanguageCode;
+  /** Optional on batches created before schema v2. */
+  voicePreviewText?: string;
+  /** Optional on batches created before schema v2. */
+  explorationKey?: string;
   configRevision: number;
   capturedAt: string;
 }
@@ -62,6 +73,8 @@ export interface MediaCandidate {
     conceptTitle?: string;
     conceptBrief?: string;
     conceptSource?: "planned" | "fallback";
+    previewText?: string;
+    languageCode?: string;
     promotionStatus?: "saving" | "failed";
   };
   snapshot?: GenerationSnapshot;
@@ -187,8 +200,16 @@ export interface StyleReference {
   previewSeed: string;
 }
 
+export type ShowLanguageCode = "en" | "he";
+
+export interface ShowLanguageConfig {
+  code: ShowLanguageCode;
+  voicePreviewText: string;
+}
+
 export interface ShowConfig {
   revision: number;
+  language: ShowLanguageConfig;
   stylePrompt: PromptValue;
   styleReferences: StyleReference[];
   canvas: {
@@ -222,7 +243,7 @@ export interface ShowProject extends BaseEntity {
 }
 
 export interface AppDocument {
-  schemaVersion: 1;
+  schemaVersion: 2;
   shows: ShowProject[];
 }
 

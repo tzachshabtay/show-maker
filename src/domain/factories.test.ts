@@ -6,6 +6,9 @@ describe("domain factories", () => {
     const show = createShow("Signal House");
     expect(show.name).toBe("Signal House");
     expect(show.config.canvas).toMatchObject({ width: 1920, height: 1080, frameRate: 24 });
+    expect(show.config.language.code).toBe("en");
+    expect(show.config.language.voicePreviewText.trim().length).toBeGreaterThanOrEqual(100);
+    expect(show.config.language.voicePreviewText.trim().length).toBeLessThanOrEqual(1000);
     expect(show.common.scenes).toEqual([]);
     expect(show.episodeFolders).toEqual([]);
     expect(show.episodes).toEqual([]);

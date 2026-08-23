@@ -31,10 +31,10 @@ interface ProviderReference {
   name: string;
   mimeType: string;
   dataBase64: string;
-  role: "style" | "identity";
+  role: "style" | "character-identity" | "continuity" | "content";
 }
 
-interface GenerationRequest {
+export interface GenerationRequest {
   purpose: GeneratorPurpose;
   prompt: string;
   stylePrompt?: string;
@@ -46,6 +46,9 @@ interface GenerationRequest {
   voiceId?: string;
   speechText?: string;
   direction?: string;
+  languageCode?: "en" | "he";
+  voicePreviewText?: string;
+  explorationKey?: string;
 }
 
 interface PromoteVoiceRequest {
@@ -80,6 +83,8 @@ interface GeneratedOption {
   conceptTitle?: string;
   conceptBrief?: string;
   conceptSource?: CharacterConcept["source"];
+  previewText?: string;
+  languageCode?: string;
   error?: string;
 }
 
@@ -315,6 +320,21 @@ const fallbackCharacterConceptPool = [
     visualBrief:
       "Every explicit user constraint is locked and overrides this fallback. If apparent age is unspecified, use a middle-aged casting lane; otherwise preserve the specified age exactly. If demeanor is unspecified, use an imposing ceremonial-tactician presence; otherwise preserve the specified demeanor exactly. If body build is unspecified, use a broad statuesque build; otherwise preserve the specified build exactly. If body proportions are unspecified, use a strong triangular silhouette; otherwise preserve the specified proportions exactly. If facial geometry is unspecified, use a geometric face with high cheek structure; otherwise preserve the specified face exactly. If hair is unspecified, use a shaved or sculptural treatment; otherwise preserve the specified hair exactly. If costume construction is unspecified, use a formal layered command costume with a high collar and offset mantle; otherwise preserve the specified wardrobe exactly. If color palette is unspecified, use deep aubergine, burnished brass, and black; otherwise preserve the specified colors exactly. If material is unspecified, use rich woven cloth and polished hard accents; otherwise preserve the specified materials exactly. On every remaining free axis, make this a distinct person rather than the same actor in another pose.",
   },
+  {
+    title: "Unassuming civic commander",
+    visualBrief:
+      "Every explicit user constraint is locked and overrides this fallback. If apparent age is unspecified, use an adult casting lane; otherwise preserve the specified age exactly. If demeanor is unspecified, use a calm, approachable civic-leader presence; otherwise preserve the specified demeanor exactly. If body build is unspecified, use a soft heavyset build; otherwise preserve the specified build exactly. If facial geometry is unspecified, use a broad round face with gentle features; otherwise preserve the specified face exactly. If hair is unspecified, use neat medium-length straight hair; otherwise preserve the specified hair exactly. If costume construction is unspecified, use a softly structured wrap-front command uniform; otherwise preserve the specified wardrobe exactly. If color palette is unspecified, use sea green, warm copper, and midnight blue; otherwise preserve the specified colors exactly. If material is unspecified, use technical knit, brushed wool, and understated enamel; otherwise preserve the specified materials exactly. On every remaining free axis, make this a distinct person rather than the same actor in another pose.",
+  },
+  {
+    title: "Kinetic frontier pilot",
+    visualBrief:
+      "Every explicit user constraint is locked and overrides this fallback. If apparent age is unspecified, use a young-adult casting lane; otherwise preserve the specified age exactly. If demeanor is unspecified, use an energetic, improvisational frontier-pilot presence; otherwise preserve the specified demeanor exactly. If body build is unspecified, use an athletic spring-loaded build; otherwise preserve the specified build exactly. If facial geometry is unspecified, use a long expressive face; otherwise preserve the specified face exactly. If hair is unspecified, use shaved sides with a sculptural top; otherwise preserve the specified hair exactly. If costume construction is unspecified, use a cropped flight jacket over a visible safety harness; otherwise preserve the specified wardrobe exactly. If color palette is unspecified, use saffron, cobalt, and graphite; otherwise preserve the specified colors exactly. If material is unspecified, use ripstop fabric, molded composite, and rubberized trim; otherwise preserve the specified materials exactly. On every remaining free axis, make this a distinct person rather than the same actor in another pose.",
+  },
+  {
+    title: "Severe minimalist strategist",
+    visualBrief:
+      "Every explicit user constraint is locked and overrides this fallback. If apparent age is unspecified, use an elderly casting lane; otherwise preserve the specified age exactly. If demeanor is unspecified, use a severe, analytical strategist presence; otherwise preserve the specified demeanor exactly. If body build is unspecified, use a tall lean build; otherwise preserve the specified build exactly. If facial geometry is unspecified, use a square planar face; otherwise preserve the specified face exactly. If hair is unspecified, use a completely bald head treatment; otherwise preserve the specified hair exactly. If costume construction is unspecified, use a long architectural command tunic with almost no ornament; otherwise preserve the specified wardrobe exactly. If color palette is unspecified, use chalk white, ink black, and a narrow electric-cyan accent; otherwise preserve the specified colors exactly. If material is unspecified, use bonded technical fabric and satin metal; otherwise preserve the specified materials exactly. On every remaining free axis, make this a distinct person rather than the same actor in another pose.",
+  },
 ] as const;
 
 const identityLockedCharacterConceptPool = [
@@ -343,12 +363,21 @@ export function fallbackCharacterConceptBriefs(optionCount = 3): string[] {
 function fallbackCharacterConcepts(
   optionCount: number,
   identityLocked = false,
+  explorationKey?: string,
 ): CharacterConcept[] {
   const count = Math.min(3, Math.max(1, Math.floor(optionCount)));
   const pool = identityLocked
     ? identityLockedCharacterConceptPool
     : fallbackCharacterConceptPool;
-  return pool.slice(0, count).map((concept) => ({
+  const offset = !identityLocked && explorationKey
+    ? Array.from(explorationKey).reduce(
+        (hash, character) => (hash * 31 + character.charCodeAt(0)) >>> 0,
+        0,
+      ) % pool.length
+    : 0;
+  return Array.from({ length: count }, (_, index) => pool[(offset + index) % pool.length])
+    .filter((concept): concept is (typeof pool)[number] => Boolean(concept))
+    .map((concept) => ({
     ...concept,
     source: "fallback" as const,
   }));
@@ -371,15 +400,23 @@ const purposeVariationFocus: Partial<Record<GeneratorPurpose, string>> = {
 
 function referenceRoleContract(request: GenerationRequest) {
   const styleCount = request.references?.filter((reference) => reference.role === "style").length ?? 0;
-  const identityCount = request.references?.filter((reference) => reference.role === "identity").length ?? 0;
-  if (!styleCount && !identityCount) return undefined;
+  const identityCount = request.references?.filter((reference) => reference.role === "character-identity").length ?? 0;
+  const continuityCount = request.references?.filter((reference) => reference.role === "continuity").length ?? 0;
+  const contentCount = request.references?.filter((reference) => reference.role === "content").length ?? 0;
+  if (!styleCount && !identityCount && !continuityCount && !contentCount) return undefined;
   return [
     "Reference image contract:",
     styleCount
       ? `${styleCount} input${styleCount === 1 ? " is" : "s are"} named style-*: use only their rendering medium, lighting, texture, and overall art direction. Never copy a depicted person's face, body, hair, or costume from a style reference.`
       : undefined,
     identityCount
-      ? `${identityCount} input${identityCount === 1 ? " is" : "s are"} named identity-*: preserve the supplied subject identity and every recognizable continuity detail.`
+      ? `${identityCount} input${identityCount === 1 ? " is" : "s are"} named character-identity-*: preserve that exact person's face, body, age, hair, and recognizable identity.`
+      : undefined,
+    continuityCount
+      ? `${continuityCount} input${continuityCount === 1 ? " is" : "s are"} named continuity-*: preserve the referenced location or object's recognizable design and proportions.`
+      : undefined,
+    contentCount
+      ? `${contentCount} input${contentCount === 1 ? " is" : "s are"} named content-*: use the referenced costume, prop, place, or visual element as story content. Do not copy the face, body, hair, age, or identity of a person incidentally shown in a content reference.`
       : undefined,
   ]
     .filter(Boolean)
@@ -390,25 +427,19 @@ export function composeVisualPrompt(
   request: GenerationRequest,
   optionIndex: number,
   characterConceptBrief?: string,
-  allCharacterConceptBriefs?: string[],
 ) {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
-  const identityLocked = request.references?.some((reference) => reference.role === "identity") ?? false;
+  const identityLocked = request.references?.some((reference) => reference.role === "character-identity") ?? false;
   const assignedCharacterBrief = request.purpose === "character-sheet"
     ? characterConceptBrief ?? fallbackCharacterConceptBriefs(3)[optionIndex]
     : undefined;
-  const characterMatrix = request.purpose === "character-sheet"
-    ? allCharacterConceptBriefs ?? fallbackCharacterConceptBriefs(3)
-    : undefined;
-  const conceptAssignment = assignedCharacterBrief && characterMatrix
+  const conceptAssignment = assignedCharacterBrief
     ? [
-        "Shared casting matrix — use this to keep the three outputs relationally distinct:",
-        ...characterMatrix.map((brief, index) => `OPTION ${index + 1}: ${brief}`),
-        `Render OPTION ${optionIndex + 1} only. Assigned casting brief:\n${assignedCharacterBrief}`,
+        `Assigned casting concept for option ${optionIndex + 1} of 3:\n${assignedCharacterBrief}`,
         identityLocked
           ? "An identity reference is present: preserve that person's identity, and apply contrast only to attributes the brief and reference leave free."
-          : "No identity reference is present: this option must depict a genuinely different person from the other two options—not the same actor with another pose, expression, camera angle, or costume.",
+          : "No character-identity reference is present: render this exact casting concept as its own person. Do not average it with, anticipate, or borrow traits from any other option in the batch.",
       ].join("\n\n")
     : undefined;
   const variationFocus = request.purpose === "character-sheet" && identityLocked
@@ -683,9 +714,11 @@ async function planCharacterConcepts(
   if (!environment.openAiApiKey) {
     throw new Error("OpenAI key is unavailable for character concept planning.");
   }
-  const identityLocked = request.references?.some((reference) => reference.role === "identity") ?? false;
+  const identityLocked = request.references?.some(
+    (reference) => reference.role === "character-identity",
+  ) ?? false;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25_000);
+  const timeout = setTimeout(() => controller.abort(), 60_000);
   let response: Response;
   try {
     response = await fetch("https://api.openai.com/v1/responses", {
@@ -699,7 +732,7 @@ async function planCharacterConcepts(
         model: environment.openAiConceptModel,
         store: false,
         reasoning: { effort: "none" },
-        max_output_tokens: 1600,
+        max_output_tokens: 3000,
         instructions: characterConceptPlannerInstructions,
         input: [
           {
@@ -710,6 +743,9 @@ async function planCharacterConcepts(
                 text: [
                   `Create ${optionCount} character concepts.`,
                   `Identity image supplied: ${identityLocked ? "yes—lock the person" : "no—cast different people"}.`,
+                  request.explorationKey
+                    ? `Creative exploration key: ${request.explorationKey}. Treat this only as a nonce for choosing fresh design lanes; it is not a story fact and must not appear in the image.`
+                    : undefined,
                   `USER CREATIVE BRIEF:\n${requirePrompt(request.prompt)}`,
                   request.stylePrompt?.trim()
                     ? `SHARED RENDERING STYLE (not identity):\n${request.stylePrompt.trim()}`
@@ -806,7 +842,6 @@ async function generateOpenAiOption(
   request: GenerationRequest,
   optionIndex: number,
   characterConcept?: CharacterConcept,
-  allCharacterConcepts?: CharacterConcept[],
 ): Promise<GeneratedOption> {
   if (!environment.openAiApiKey) {
     throw new HttpError("OpenAI key was not found in the AI Assets Library environment.", 503);
@@ -821,7 +856,6 @@ async function generateOpenAiOption(
       request,
       optionIndex,
       characterConcept?.visualBrief,
-      allCharacterConcepts?.map((concept) => concept.visualBrief),
     ),
     n: 1,
     size: imageSize(request.canvas),
@@ -834,7 +868,7 @@ async function generateOpenAiOption(
     const form = new FormData();
     for (const [key, value] of Object.entries(requestBody)) form.append(key, String(value));
     references.forEach((reference, index) => {
-      const role = reference.role === "style" ? "style" : "identity";
+      const role = reference.role;
       form.append(
         "image[]",
         new Blob([decodeReference(reference)], { type: reference.mimeType }),
@@ -880,7 +914,7 @@ async function generateVoiceOptions(
   if (!environment.elevenLabsApiKey) {
     throw new HttpError("ElevenLabs key was not found in the AI Assets Library environment.", 503);
   }
-  const description = requirePrompt(request.prompt, 20).slice(0, 1000);
+  const design = buildVoiceDesignPayload(request);
   const url = new URL("https://api.elevenlabs.io/v1/text-to-voice/design");
   url.searchParams.set("output_format", environment.elevenLabsOutputFormat);
   const response = await fetch(url, {
@@ -889,20 +923,17 @@ async function generateVoiceOptions(
       "Content-Type": "application/json",
       "xi-api-key": environment.elevenLabsApiKey,
     },
-    body: JSON.stringify({
-      voice_description: description,
-      model_id: "eleven_multilingual_ttv_v2",
-      auto_generate_text: true,
-      should_enhance: true,
-    }),
+    body: JSON.stringify(design.body),
   });
   await assertUpstream(response, "ElevenLabs");
   const body = (await response.json()) as {
+    text?: string;
     previews?: Array<{
       audio_base_64?: string;
       generated_voice_id?: string;
       media_type?: string;
       duration_secs?: number;
+      language?: string;
     }>;
   };
   const previews = (body.previews ?? [])
@@ -912,31 +943,98 @@ async function generateVoiceOptions(
       dataBase64: preview.audio_base_64,
       mimeType: preview.media_type || "audio/mpeg",
       provider: "elevenlabs" as const,
-      model: "eleven_multilingual_ttv_v2",
+      model: "eleven_ttv_v3",
       generatedVoiceId: preview.generated_voice_id,
       durationSeconds: preview.duration_secs,
+      previewText: body.text?.trim() || design.previewText,
+      languageCode: preview.language?.trim() || design.languageCode,
     }));
   if (!previews.length) throw new HttpError("ElevenLabs returned no voice previews.", 502);
   return previews;
 }
 
-function sanitizedDirection(value?: string) {
-  return value
-    ?.replace(/[\r\n]+/g, " ")
-    .replace(/[\[\]]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+export function buildVoiceDesignPayload(request: GenerationRequest) {
+  const languageCode = request.languageCode === "he" ? "he" : "en";
+  const languageName = languageCode === "he" ? "Hebrew (Israel)" : "English";
+  const rawDescription = requirePrompt(request.prompt);
+  const description = [
+    `Native ${languageName} speaker with natural pronunciation and cadence.`,
+    rawDescription,
+    "Create a distinctive, production-ready character voice with clean studio sound and emotionally believable delivery.",
+  ].join(" ").slice(0, 1000);
+  const previewText = requirePrompt(request.voicePreviewText ?? "", 100);
+  if (previewText.length > 1000) {
+    throw new HttpError("The voice audition script must be no longer than 1000 characters.");
+  }
+  return {
+    languageCode,
+    previewText,
+    body: {
+      voice_description: description,
+      model_id: "eleven_ttv_v3",
+      text: previewText,
+      auto_generate_text: false,
+      should_enhance: true,
+    },
+  };
+}
+
+function performanceTags(value?: string) {
+  const direction = value?.toLocaleLowerCase().trim();
+  if (!direction) return [];
+  const mappings: Array<[RegExp, string]> = [
+    [/(?:whisper|quietly|softly|לחש|לוחש|לוחשת|בשקט)/u, "[whispers]"],
+    [/(?:shout|yell|loudly|צועק|צועקת|בקול רם)/u, "[shouts]"],
+    [/(?:angry|furious|כועס|כועסת|בכעס)/u, "[angry]"],
+    [/(?:sad|tearful|עצוב|עצובה|בעצב)/u, "[sad]"],
+    [/(?:laugh|chuckle|צוחק|צוחקת|צחוק)/u, "[laughs]"],
+    [/(?:sigh|נאנח|נאנחת|אנחה)/u, "[sighs]"],
+  ];
+  return mappings
+    .filter(([pattern]) => pattern.test(direction))
+    .map(([, tag]) => tag)
+    .slice(0, 2);
+}
+
+export function buildDialogueSpeechPayload(request: GenerationRequest) {
+  const speech = requirePrompt(request.speechText ?? request.prompt);
+  const tags = performanceTags(request.direction);
+  const languageCode = request.languageCode === "he" ? "he" : "en";
+  return {
+    model: "eleven_v3",
+    body: {
+      text: tags.length ? `${tags.join(" ")}\n${speech}` : speech,
+      model_id: "eleven_v3",
+      language_code: languageCode,
+      seed: Math.floor(Math.random() * 4_294_967_295),
+    },
+  };
 }
 
 function composeAudioPrompt(request: GenerationRequest, optionIndex: number) {
   const related = request.referenceText?.filter((value) => value.trim());
+  const language = request.languageCode === "he" ? "Hebrew" : "English";
   return [
     requirePrompt(request.prompt),
+    `Show language: ${language} (${request.languageCode === "he" ? "he" : "en"}). Do not invent pseudo-language or unintelligible words.`,
     related?.length ? `Creative references from this show:\n${related.join("\n\n")}` : undefined,
     `Create variation ${optionIndex + 1} of 3 with a distinct interpretation while preserving the requested identity and function.`,
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+export function requestsMusicVocals(prompt: string) {
+  if (
+    /\b(?:instrumental|no vocals?|without vocals?)\b|(?:אינסטרומנטלי|ללא (?:שירה|מילים|קולות))/iu.test(
+      prompt,
+    )
+  ) {
+    return false;
+  }
+  return /\b(?:vocals?|lyrics?|singing|singer|sung|songs?|choir)\b|(?:מילים|שירה|קולות|זמר|זמרת|שיר|מקהלה)/iu.test(
+    prompt,
+  );
 }
 
 let activeMusicRequests = 0;
@@ -973,15 +1071,10 @@ async function generateElevenLabsAudioOption(
 
   if (request.purpose === "dialogue-audio") {
     if (!request.voiceId) throw new HttpError("Save a generated character voice before creating dialog.");
-    const speech = requirePrompt(request.speechText ?? request.prompt);
-    const direction = sanitizedDirection(request.direction);
-    model = direction ? "eleven_v3" : "eleven_multilingual_v2";
+    const speechPayload = buildDialogueSpeechPayload(request);
+    model = speechPayload.model;
     endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(request.voiceId)}`;
-    body = {
-      text: direction ? `[${direction}]\n${speech}` : speech,
-      model_id: model,
-      seed: Math.floor(Math.random() * 4_294_967_295),
-    };
+    body = speechPayload.body;
   } else if (
     request.purpose === "music-audio" ||
     request.purpose === "music-variation-audio"
@@ -993,13 +1086,13 @@ async function generateElevenLabsAudioOption(
       prompt: musicPrompt,
       music_length_ms: Math.min(600_000, Math.max(3_000, Math.round((request.durationSeconds ?? 30) * 1000))),
       model_id: model,
-      force_instrumental: /\b(instrumental|no vocals?|without vocals?)\b/i.test(musicPrompt),
+      force_instrumental: !requestsMusicVocals(request.prompt),
     };
   } else {
     endpoint = "https://api.elevenlabs.io/v1/sound-generation";
     model = "eleven_text_to_sound_v2";
     body = {
-      text: composeAudioPrompt(request, optionIndex),
+      text: `${composeAudioPrompt(request, optionIndex)}\n\nCreate a nonverbal sound effect. Include no speech, singing, or human words unless the prompt explicitly requests them.`,
       duration_seconds: Math.min(30, Math.max(0.5, request.durationSeconds ?? 5)),
       prompt_influence: 0.3,
       model_id: model,
@@ -1057,7 +1150,7 @@ async function generateOptions(
     let characterConcepts: CharacterConcept[] | undefined;
     if (request.purpose === "character-sheet") {
       const identityLocked = request.references?.some(
-        (reference) => reference.role === "identity",
+        (reference) => reference.role === "character-identity",
       ) ?? false;
       if (identityLocked) {
         characterConcepts = fallbackCharacterConcepts(optionCount, true);
@@ -1065,7 +1158,11 @@ async function generateOptions(
         try {
           characterConcepts = await planCharacterConcepts(environment, request, optionCount);
         } catch (error) {
-          characterConcepts = fallbackCharacterConcepts(optionCount);
+          characterConcepts = fallbackCharacterConcepts(
+            optionCount,
+            false,
+            request.explorationKey,
+          );
           console.warn(
             "Show Maker used local character concept fallbacks:",
             error instanceof Error ? error.message : "Concept planning failed.",
@@ -1080,7 +1177,6 @@ async function generateOptions(
           request,
           index,
           characterConcepts?.[index],
-          characterConcepts,
         ),
       ),
     );
@@ -1114,7 +1210,12 @@ async function promoteVoice(
   if (!environment.elevenLabsApiKey) {
     throw new HttpError("ElevenLabs key was not found in the AI Assets Library environment.", 503);
   }
-  const description = requirePrompt(request.description, 20).slice(0, 1000);
+  const rawDescription = requirePrompt(request.description);
+  const description = (
+    rawDescription.length >= 20
+      ? rawDescription
+      : `Character voice for ${request.name.trim() || "Show Maker character"}. ${rawDescription}`
+  ).slice(0, 1000);
   const generatedVoiceId = requirePrompt(request.generatedVoiceId);
   const response = await fetch("https://api.elevenlabs.io/v1/text-to-voice", {
     method: "POST",

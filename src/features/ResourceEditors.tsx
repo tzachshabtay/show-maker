@@ -277,6 +277,7 @@ export function CharacterEditor({
 }) {
   const { generate, select, upload } = useGenerationActions(show.id);
   const allReferences = getReferenceOptions(show, scope, "video");
+  const voicePreviewLength = show.config.language?.voicePreviewText.trim().length ?? 0;
 
   return (
     <div className="entity-editor">
@@ -316,7 +317,7 @@ export function CharacterEditor({
         />
         <GeneratorCard
           title="Character voice"
-          description="Three reusable voice identities for future dialog."
+          description={`Three reusable ${show.config.language?.code === "he" ? "Hebrew" : "English"} voice identities reading the same audition script.`}
           provider={show.config.providers.voice}
           slot={entity.voice}
           prompt={entity.notes}
@@ -324,6 +325,11 @@ export function CharacterEditor({
           onGenerate={() => generate(entity.voice.id, entity.notes)}
           onSelect={(candidateId) => select(entity.voice.id, candidateId)}
           onUpload={(file) => void upload(entity.voice.id, file)}
+          disabledReason={
+            voicePreviewLength < 100 || voicePreviewLength > 1000
+              ? "Set a 100–1000 character voice audition script in Config"
+              : undefined
+          }
         />
       </div>
       <VariantCollection

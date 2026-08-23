@@ -15,12 +15,22 @@ import type {
   PromptValue,
   ResourceLibrary,
   Scene,
+  ShowLanguageCode,
   ShowProject,
   Variant,
 } from "./model";
 
 export const createId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 export const nowIso = () => new Date().toISOString();
+
+export const DEFAULT_VOICE_PREVIEW_TEXT: Record<ShowLanguageCode, string> = {
+  en: "Welcome aboard. Before we begin, we will check every system and make sure the entire crew is ready for the mission. Even when the path is difficult, we will stay calm, work together, and find our way safely home.",
+  he: "ברוכים הבאים לסיפון. לפני שנצא לדרך, נבדוק שכל המערכות פועלות ושכל אנשי הצוות מוכנים למשימה. גם ברגעים הקשים נשמור על קור רוח, נעבוד יחד, ונמצא את הדרך הביתה בשלום.",
+};
+
+export function createShowLanguage(code: ShowLanguageCode = "en") {
+  return { code, voicePreviewText: DEFAULT_VOICE_PREVIEW_TEXT[code] };
+}
 
 export const emptyPrompt = (text = ""): PromptValue => ({ text, referenceIds: [] });
 
@@ -56,6 +66,7 @@ export function createShow(name: string): ShowProject {
     updatedAt: timestamp,
     config: {
       revision: 1,
+      language: createShowLanguage(),
       stylePrompt: emptyPrompt(),
       styleReferences: [],
       canvas: {
@@ -216,5 +227,5 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
 }
 
 export function createEmptyDocument(): AppDocument {
-  return { schemaVersion: 1, shows: [] };
+  return { schemaVersion: 2, shows: [] };
 }

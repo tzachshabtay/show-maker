@@ -1,5 +1,6 @@
 import type {
   Character,
+  GenerationReferenceRole,
   GeneratorSlot,
   LibraryKind,
   MediaKind,
@@ -8,6 +9,25 @@ import type {
   ScopeRef,
   ShowProject,
 } from "./model";
+
+export function imageReferenceRole(
+  target: GeneratorSlot,
+  referenced: GeneratorSlot,
+  implicit: boolean,
+): GenerationReferenceRole {
+  if (implicit) {
+    return referenced.purpose === "character-sheet"
+      ? "character-identity"
+      : "continuity";
+  }
+  if (
+    target.purpose === "character-sheet" &&
+    referenced.purpose === "character-sheet"
+  ) {
+    return "character-identity";
+  }
+  return "content";
+}
 
 const kindLabels: Record<LibraryKind, string> = {
   characters: "Characters",
@@ -200,4 +220,3 @@ export function getCharacterChoices(
   const episode = show.episodes.find((candidate) => candidate.id === scope.episodeId);
   return [...show.common.characters, ...(episode?.library.characters ?? [])];
 }
-

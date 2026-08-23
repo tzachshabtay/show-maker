@@ -987,6 +987,10 @@ select:focus {
 .upload-dropzone small { color: var(--faint); font-size: 10px; }
 
 .settings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.language-config-grid { display: grid; grid-template-columns: minmax(190px, .55fr) minmax(300px, 1.45fr); align-items: start; gap: 18px; }
+.voice-preview-text { min-height: 100px; resize: vertical; }
+.voice-preview-count { align-self: flex-end; color: var(--faint); font-size: 9px; }
+.voice-preview-count.is-invalid { color: var(--red); }
 .preset-picker { display: grid; margin-bottom: 18px; padding: 14px; grid-template-columns: minmax(230px, .8fr) minmax(260px, 1.2fr); align-items: center; gap: 18px; border: 1px solid rgba(241,166,90,.18); border-radius: 10px; background: linear-gradient(110deg, rgba(241,166,90,.055), rgba(120,169,207,.025)); }
 .preset-picker__summary { display: flex; min-width: 0; flex-direction: column; gap: 4px; padding-left: 18px; border-left: 1px solid var(--line); }
 .preset-picker__summary strong { font-size: 12px; }
@@ -1083,6 +1087,9 @@ select:focus {
 .candidate.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(241,166,90,.09); }
 .candidate__preview { height: 145px; overflow: hidden; }
 .candidate__footer { display: flex; min-height: 48px; align-items: center; justify-content: space-between; gap: 7px; padding: 7px 8px; border-top: 1px solid var(--line-soft); }
+.candidate__transcript { display: flex; max-height: 72px; flex-direction: column; gap: 3px; overflow: auto; padding: 7px 8px; border-top: 1px solid var(--line-soft); background: rgba(255,255,255,.018); }
+.candidate__transcript span { color: var(--accent); font-size: 7px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.candidate__transcript p { margin: 0; color: var(--muted); font-size: 8px; line-height: 1.45; }
 .candidate__footer > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
 .candidate__footer strong { overflow: hidden; color: var(--text-2); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .candidate__footer small { max-width: 155px; overflow: hidden; color: var(--faint); font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1260,6 +1267,7 @@ select:focus {
   .landing-hero__art { display: none; }
   .landing-hero__copy { max-width: 650px; }
   .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .language-config-grid { grid-template-columns: 1fr; }
   .preset-picker { grid-template-columns: 1fr; }
   .preset-picker__summary { padding: 0; border-left: 0; }
   .generator-pair { grid-template-columns: 1fr; }

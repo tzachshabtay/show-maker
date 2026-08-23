@@ -1,4 +1,8 @@
-import type { GeneratorPurpose } from "../domain/model";
+import type {
+  GenerationReferenceRole,
+  GeneratorPurpose,
+  ShowLanguageCode,
+} from "../domain/model";
 
 export interface ProviderConnectionStatus {
   available: boolean;
@@ -21,7 +25,7 @@ export interface GenerationReferencePayload {
   name: string;
   mimeType: string;
   dataBase64: string;
-  role: "style" | "identity";
+  role: GenerationReferenceRole;
 }
 
 export interface ProviderGenerationRequest {
@@ -36,6 +40,9 @@ export interface ProviderGenerationRequest {
   voiceId?: string;
   speechText?: string;
   direction?: string;
+  languageCode: ShowLanguageCode;
+  voicePreviewText: string;
+  explorationKey: string;
 }
 
 export interface ProviderGenerationOption {
@@ -48,6 +55,8 @@ export interface ProviderGenerationOption {
   conceptTitle?: string;
   conceptBrief?: string;
   conceptSource?: "planned" | "fallback";
+  previewText?: string;
+  languageCode?: string;
   error?: string;
 }
 

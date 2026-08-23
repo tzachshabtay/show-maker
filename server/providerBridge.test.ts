@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildDialogueSpeechPayload,
+  buildVoiceDesignPayload,
   composeVisualPrompt,
   fallbackCharacterConceptBriefs,
   parseCharacterConceptResponse,
+  requestsMusicVocals,
 } from "./providerBridge";
+
+const hebrewAudition =
+  "ברוכים הבאים לסיפון. לפני שנצא לדרך, נבדוק שכל המערכות פועלות ושכל אנשי הצוות מוכנים למשימה. גם ברגעים הקשים נשמור על קור רוח, נעבוד יחד, ונמצא את הדרך הביתה בשלום.";
 
 const characterRequest = {
   purpose: "character-sheet" as const,
@@ -42,6 +48,44 @@ describe("visual concept exploration", () => {
       expect(prompt).toContain(characterRequest.prompt);
       expect(prompt).toContain(characterRequest.stylePrompt);
     });
+  });
+
+  it("keeps each option isolated to its assigned concept", () => {
+    const concepts = [
+      "CONCEPT_ALPHA: an older, compact captain with a triangular face and cropped silver hair.",
+      "CONCEPT_BETA: a young, very tall captain with an oval face and a cloud of black curls.",
+      "CONCEPT_GAMMA: a broad, middle-aged captain with a square face and a shaved head.",
+    ];
+
+    concepts.forEach((assignedConcept, optionIndex) => {
+      const prompt = composeVisualPrompt(characterRequest, optionIndex, assignedConcept);
+      expect(prompt).toContain(assignedConcept);
+      concepts.forEach((otherConcept, otherIndex) => {
+        if (otherIndex !== optionIndex) expect(prompt).not.toContain(otherConcept);
+      });
+    });
+  });
+
+  it("does not identity-lock a person incidentally shown in a content reference", () => {
+    const prompt = composeVisualPrompt(
+      {
+        ...characterRequest,
+        references: [
+          {
+            name: "bridge-prop.png",
+            mimeType: "image/png",
+            dataBase64: "unused-in-prompt-test",
+            role: "content" as const,
+          },
+        ],
+      },
+      0,
+      "A new captain with a distinct face, body silhouette, hair treatment, and uniform.",
+    );
+
+    expect(prompt).toContain("No character-identity reference is present");
+    expect(prompt).toContain("Do not copy the face, body, hair, age, or identity");
+    expect(prompt).not.toContain("An identity reference is present: preserve that person's identity");
   });
 
   it("keeps explicit character facts authoritative in every concept", () => {
@@ -143,5 +187,74 @@ describe("visual concept exploration", () => {
         3,
       ),
     ).toThrow("person-level variance");
+  });
+});
+
+describe("Hebrew voice generation", () => {
+  it("uses Eleven Voice Design v3 with a known Hebrew audition script", () => {
+    const result = buildVoiceDesignPayload({
+      purpose: "character-voice",
+      prompt: "קפטן ותיק עם קול רגוע וסמכותי",
+      languageCode: "he",
+      voicePreviewText: hebrewAudition,
+    });
+
+    expect(result.languageCode).toBe("he");
+    expect(result.body).toMatchObject({
+      model_id: "eleven_ttv_v3",
+      text: hebrewAudition,
+      auto_generate_text: false,
+    });
+    expect(result.body.voice_description).toContain("Native Hebrew (Israel)");
+  });
+
+  it("rejects an invalid audition script before calling a provider", () => {
+    expect(() =>
+      buildVoiceDesignPayload({
+        purpose: "character-voice",
+        prompt: "קול קפטן",
+        languageCode: "he",
+        voicePreviewText: "קצר מדי",
+      }),
+    ).toThrow("at least 100 characters");
+  });
+
+  it("keeps Hebrew dialogue on Eleven v3 even without director notes", () => {
+    const result = buildDialogueSpeechPayload({
+      purpose: "dialogue-audio",
+      prompt: "שלום לכולם",
+      speechText: "שלום לכולם",
+      direction: "",
+      languageCode: "he",
+    });
+
+    expect(result.model).toBe("eleven_v3");
+    expect(result.body).toMatchObject({
+      text: "שלום לכולם",
+      model_id: "eleven_v3",
+      language_code: "he",
+    });
+  });
+
+  it("maps known performance notes without speaking arbitrary direction text", () => {
+    const result = buildDialogueSpeechPayload({
+      purpose: "dialogue-audio",
+      prompt: "אנחנו יוצאים לדרך",
+      speechText: "אנחנו יוצאים לדרך",
+      direction: "לוחש, ואז מסביר את ההיסטוריה של המשימה באריכות",
+      languageCode: "he",
+    });
+
+    expect(result.body.text).toBe("[whispers]\nאנחנו יוצאים לדרך");
+    expect(result.body.text).not.toContain("ההיסטוריה");
+  });
+});
+
+describe("music vocal intent", () => {
+  it("recognizes English and Hebrew opening songs while honoring instrumental requests", () => {
+    expect(requestsMusicVocals("A Hebrew opening song with a warm choir")).toBe(true);
+    expect(requestsMusicVocals("שיר פתיחה עם מקהלה")).toBe(true);
+    expect(requestsMusicVocals("שיר פתיחה אינסטרומנטלי ללא מילים")).toBe(false);
+    expect(requestsMusicVocals("Tense orchestral underscore")).toBe(false);
   });
 });
