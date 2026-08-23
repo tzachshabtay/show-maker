@@ -340,17 +340,10 @@ export function useGenerationActions(showId: string) {
         });
         try {
           const context = findGenerationContext(currentShow, slotId);
-          const sourceBatch = currentSlot.batches.find((batch) =>
-            batch.candidates.some((option) => option.id === candidateId),
-          );
-          const generatedIds = (sourceBatch?.candidates ?? [])
-            .map((option) => option.provider?.generatedVoiceId)
-            .filter((id): id is string => Boolean(id));
           const voiceId = await promoteDesignedVoice({
             name: context?.ownerName ?? "Show Maker character",
             description: candidate.snapshot?.prompt ?? "Designed character voice for Show Maker",
             generatedVoiceId: candidate.provider.generatedVoiceId,
-            playedNotSelectedVoiceIds: generatedIds,
           });
           systemMutate((draft) => {
             const show = draft.shows.find((item) => item.id === showId);

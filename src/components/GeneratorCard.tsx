@@ -1,4 +1,12 @@
-import { Check, Clock3, History, RefreshCw, Sparkles, Upload } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Clock3,
+  History,
+  RefreshCw,
+  Sparkles,
+  Upload,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GeneratorSlot, PromptValue, ReferenceOption } from "../domain/model";
 import { useProviderStatus } from "../state/providers";
@@ -141,6 +149,27 @@ export function GeneratorCard({
         <div className="candidate-grid">
           {batch.candidates.map((candidate) => {
             const selected = slot.selectedCandidateId === candidate.id;
+            const voiceSaveError = candidate.provider?.promotionStatus === "failed"
+              ? candidate.errorMessage
+              : undefined;
+            const selectionLabel = selected
+              ? "Selected"
+              : candidate.provider?.promotionStatus === "saving"
+                ? "Saving…"
+                : candidate.provider?.promotionStatus === "failed"
+                  ? "Retry save"
+                  : candidate.provider?.generatedVoiceId && !candidate.provider.voiceId
+                    ? "Save & select"
+                    : "Select";
+            const selectionAriaLabel = selected
+              ? `${candidate.label} is selected`
+              : candidate.provider?.promotionStatus === "saving"
+                ? `Saving ${candidate.label} to ElevenLabs`
+                : candidate.provider?.promotionStatus === "failed"
+                  ? `Retry saving and selecting ${candidate.label}`
+                  : candidate.provider?.generatedVoiceId && !candidate.provider.voiceId
+                    ? `Save and select ${candidate.label}`
+                    : `Select ${candidate.label}`;
             return (
               <article
                 className={`candidate ${selected ? "is-selected" : ""}`}
@@ -162,7 +191,9 @@ export function GeneratorCard({
                     <small title={candidate.errorMessage ?? candidate.provider?.model}>
                       {candidate.provider?.promotionStatus === "saving"
                         ? "Saving voice to ElevenLabs…"
-                        : candidate.errorMessage ?? (
+                        : voiceSaveError
+                          ? "Voice was not saved"
+                          : candidate.errorMessage ?? (
                           candidate.provider?.conceptSource === "fallback"
                             ? `${candidate.provider.model} · fallback casting plan`
                             : candidate.provider?.model ?? candidate.status
@@ -174,17 +205,18 @@ export function GeneratorCard({
                     variant={selected ? "primary" : "secondary"}
                     disabled={candidate.status !== "complete" || voicePromotionRunning}
                     onClick={() => onSelect(candidate.id)}
+                    aria-label={selectionAriaLabel}
                   >
                     {selected ? <Check size={14} /> : null}
-                    {selected
-                      ? "Selected"
-                      : candidate.provider?.promotionStatus === "saving"
-                        ? "Saving…"
-                      : candidate.provider?.generatedVoiceId && !candidate.provider.voiceId
-                        ? "Save & select"
-                        : "Select"}
+                    {selectionLabel}
                   </Button>
                 </div>
+                {voiceSaveError ? (
+                  <div className="candidate__save-error" role="alert">
+                    <AlertTriangle size={13} />
+                    <span>{voiceSaveError}</span>
+                  </div>
+                ) : null}
               </article>
             );
           })}

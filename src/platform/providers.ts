@@ -162,7 +162,7 @@ export async function promoteDesignedVoice(request: {
   name: string;
   description: string;
   generatedVoiceId: string;
-  playedNotSelectedVoiceIds: string[];
+  playedNotSelectedVoiceIds?: string[];
 }): Promise<string> {
   const response = await fetchWithTimeout("/api/providers/voices/promote", {
     method: "POST",

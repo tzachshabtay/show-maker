@@ -1105,6 +1105,8 @@ select:focus {
 .candidate__footer > div { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
 .candidate__footer strong { overflow: hidden; color: var(--text-2); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .candidate__footer small { max-width: 155px; overflow: hidden; color: var(--faint); font-size: 7px; text-overflow: ellipsis; white-space: nowrap; }
+.candidate__save-error { display: flex; align-items: flex-start; gap: 6px; padding: 8px; border-top: 1px solid rgba(201, 102, 94, .24); background: var(--red-soft); color: #d98d86; font-size: 9px; line-height: 1.5; }
+.candidate__save-error svg { flex: 0 0 auto; margin-top: 1px; }
 
 .media-preview { width: 100%; height: 100%; }
 .media-preview--asset { display: block; object-fit: cover; background: #090b0c; }

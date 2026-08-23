@@ -6,6 +6,7 @@ import {
   fallbackCharacterConceptBriefs,
   parseCharacterConceptResponse,
   requestsMusicVocals,
+  safeApiMessage,
 } from "./providerBridge";
 
 const hebrewAudition =
@@ -247,6 +248,28 @@ describe("Hebrew voice generation", () => {
 
     expect(result.body.text).toBe("[whispers]\nאנחנו יוצאים לדרך");
     expect(result.body.text).not.toContain("ההיסטוריה");
+  });
+});
+
+describe("provider errors", () => {
+  it("preserves nested ElevenLabs error messages", () => {
+    expect(
+      safeApiMessage(
+        JSON.stringify({
+          detail: {
+            status: "voice_limit_reached",
+            message:
+              "You have reached your maximum amount of custom voices (10 / 10).",
+          },
+        }),
+        "ElevenLabs could not complete the request.",
+      ),
+    ).toBe("You have reached your maximum amount of custom voices (10 / 10).");
+  });
+
+  it("falls back when an upstream response has no safe message", () => {
+    expect(safeApiMessage("<html>Service unavailable</html>", "Provider unavailable."))
+      .toBe("Provider unavailable.");
   });
 });
 

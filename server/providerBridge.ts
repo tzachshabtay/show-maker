@@ -254,10 +254,22 @@ function requirePrompt(value: string, minimum = 1) {
   return prompt;
 }
 
-function safeApiMessage(body: string, fallback: string) {
+export function safeApiMessage(body: string, fallback: string) {
   try {
-    const parsed = JSON.parse(body) as { detail?: unknown; error?: { message?: unknown } };
-    const candidate = parsed.error?.message ?? parsed.detail;
+    const parsed = JSON.parse(body) as {
+      detail?: unknown;
+      error?: { message?: unknown } | string;
+      message?: unknown;
+    };
+    const detailMessage =
+      parsed.detail && typeof parsed.detail === "object" && "message" in parsed.detail
+        ? (parsed.detail as { message?: unknown }).message
+        : parsed.detail;
+    const errorMessage =
+      parsed.error && typeof parsed.error === "object"
+        ? parsed.error.message
+        : parsed.error;
+    const candidate = errorMessage ?? detailMessage ?? parsed.message;
     if (typeof candidate === "string" && candidate.trim()) return candidate.slice(0, 500);
   } catch {
     // Upstream HTML and malformed responses intentionally fall back to a stable message.
