@@ -1,0 +1,743 @@
+import {
+  ChevronRight,
+  Clock3,
+  MapPin,
+  MessageSquareText,
+  Package,
+  Plus,
+  Shirt,
+  Sparkles,
+  Trash2,
+  UserRound,
+  Volume2,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { GeneratorCard } from "../components/GeneratorCard";
+import { PromptEditor } from "../components/PromptEditor";
+import { Badge, Button, ConfirmDialog, EmptyState, Field, TextInput } from "../components/ui";
+import { createDialogueLine, createVariant, nowIso } from "../domain/factories";
+import {
+  getCharacterChoices,
+  getReferenceOptions,
+  selectedCandidate,
+} from "../domain/references";
+import type {
+  AudioAsset,
+  Character,
+  DialogueLine,
+  GeneratorSlot,
+  LibraryEntity,
+  Location,
+  MediaKind,
+  ObjectAsset,
+  PromptValue,
+  ScopeRef,
+  Scene,
+  ShowProject,
+  Variant,
+} from "../domain/model";
+import { useGenerationActions } from "./useGenerationActions";
+
+export type EntityUpdate<T extends LibraryEntity> = (
+  recipe: (entity: T) => void,
+  label: string,
+  coalesceKey?: string,
+) => void;
+
+function EditableName<T extends LibraryEntity>({
+  entity,
+  update,
+}: {
+  entity: T;
+  update: EntityUpdate<T>;
+}) {
+  return (
+    <div className="entity-title-row">
+      <TextInput
+        className="entity-name-input"
+        value={entity.name}
+        aria-label="Name"
+        onChange={(event) =>
+          update(
+            (draft) => {
+              draft.name = event.target.value;
+              draft.updatedAt = nowIso();
+            },
+            `Rename ${entity.name}`,
+            `entity:${entity.id}:name`,
+          )
+        }
+      />
+      <Badge tone="neutral">Autosaved</Badge>
+    </div>
+  );
+}
+
+function generatorProvider(show: ShowProject, kind: MediaKind) {
+  if (kind === "image") return show.config.providers.image;
+  if (kind === "video") return show.config.providers.video;
+  return show.config.providers.voice;
+}
+
+function VariantCollection({
+  title,
+  description,
+  noun,
+  parentKind,
+  variants,
+  show,
+  scope,
+  baseSlot,
+  updateVariants,
+}: {
+  title: string;
+  description: string;
+  noun: string;
+  parentKind: "character" | "location" | "object" | "music" | "soundEffect";
+  variants: Variant[];
+  show: ShowProject;
+  scope: ScopeRef;
+  baseSlot: GeneratorSlot;
+  updateVariants: (
+    recipe: (variants: Variant[]) => void,
+    label: string,
+    coalesceKey?: string,
+  ) => void;
+}) {
+  const [selectedId, setSelectedId] = useState(variants[0]?.id);
+  const [deleteId, setDeleteId] = useState<string>();
+  const { generate, select, upload } = useGenerationActions(show.id);
+
+  useEffect(() => {
+    if (selectedId && variants.some((variant) => variant.id === selectedId)) return;
+    setSelectedId(variants[0]?.id);
+  }, [selectedId, variants]);
+
+  const selected = variants.find((variant) => variant.id === selectedId);
+  const referenceOptions = getReferenceOptions(
+    show,
+    scope,
+    selected?.generator.mediaKind ?? (parentKind === "music" || parentKind === "soundEffect" ? "audio" : "image"),
+  );
+  const baseReady = Boolean(selectedCandidate(baseSlot));
+  const article = noun.toLowerCase().startsWith("o") ? "an" : "a";
+
+  const add = () => {
+    const variant = createVariant(parentKind, variants.length + 1);
+    updateVariants((items) => void items.push(variant), `Add ${noun.toLowerCase()}`);
+    setSelectedId(variant.id);
+  };
+
+  return (
+    <section className="nested-section">
+      <div className="nested-section__heading">
+        <div>
+          <h2>{title}</h2>
+          <p>{description}</p>
+        </div>
+        <Button onClick={add}><Plus size={15} /> Add {noun.toLowerCase()}</Button>
+      </div>
+
+      {variants.length && selected ? (
+        <div className="nested-layout">
+          <div className="nested-list">
+            {variants.map((variant, index) => (
+              <button
+                type="button"
+                className={variant.id === selected.id ? "is-active" : ""}
+                key={variant.id}
+                onClick={() => setSelectedId(variant.id)}
+              >
+                <span>{parentKind === "character" ? <Shirt size={15} /> : <Sparkles size={15} />}</span>
+                <div><strong>{variant.name}</strong><small>{variant.generator.batches.length} batches</small></div>
+                <ChevronRight size={14} />
+              </button>
+            ))}
+          </div>
+          <div className="nested-editor">
+            <div className="nested-editor__name">
+              <Field label={`${noun} name`}>
+                <TextInput
+                  value={selected.name}
+                  onChange={(event) =>
+                    updateVariants(
+                      (items) => {
+                        const target = items.find((variant) => variant.id === selected.id);
+                        if (target) {
+                          target.name = event.target.value;
+                          target.updatedAt = nowIso();
+                        }
+                      },
+                      `Rename ${noun.toLowerCase()}`,
+                      `variant:${selected.id}:name`,
+                    )
+                  }
+                />
+              </Field>
+              <Button variant="ghost" size="icon" aria-label={`Delete ${selected.name}`} onClick={() => setDeleteId(selected.id)}>
+                <Trash2 size={15} />
+              </Button>
+            </div>
+            {(parentKind === "music" || parentKind === "soundEffect") ? (
+              <Field label="Duration (seconds)" className="duration-field">
+                <TextInput
+                  type="number"
+                  min={parentKind === "music" ? 3 : 0.5}
+                  max={parentKind === "music" ? 600 : 30}
+                  step={parentKind === "music" ? 1 : 0.5}
+                  value={selected.durationSeconds ?? 10}
+                  onChange={(event) =>
+                    updateVariants(
+                      (items) => {
+                        const target = items.find((variant) => variant.id === selected.id);
+                        if (target) {
+                          const minimum = parentKind === "music" ? 3 : 0.5;
+                          const maximum = parentKind === "music" ? 600 : 30;
+                          target.durationSeconds = Math.min(maximum, Math.max(minimum, Number(event.target.value)));
+                        }
+                      },
+                      `Change ${noun.toLowerCase()} duration`,
+                      `variant:${selected.id}:duration`,
+                    )
+                  }
+                />
+              </Field>
+            ) : null}
+            <PromptEditor
+              label={`${noun} description`}
+              value={selected.prompt}
+              options={referenceOptions}
+              rows={4}
+              placeholder={parentKind === "character" ? "Describe the clothing, materials, fit, accessories, and condition…" : `Describe how this ${noun.toLowerCase()} differs from the primary version…`}
+              onChange={(value) =>
+                updateVariants(
+                  (items) => {
+                    const target = items.find((variant) => variant.id === selected.id);
+                    if (target) {
+                      target.prompt = value;
+                      target.updatedAt = nowIso();
+                    }
+                  },
+                  `Edit ${noun.toLowerCase()} prompt`,
+                  `variant:${selected.id}:prompt`,
+                )
+              }
+            />
+            <GeneratorCard
+              title={`${noun} options`}
+              description={`Generate three candidates using the selected primary ${baseSlot.mediaKind}.`}
+              provider={generatorProvider(show, selected.generator.mediaKind)}
+              slot={selected.generator}
+              prompt={selected.prompt}
+              referenceOptions={referenceOptions}
+              disabledReason={baseReady ? undefined : `Select a primary ${baseSlot.mediaKind} first`}
+              onGenerate={() => generate(selected.generator.id, selected.prompt)}
+              onSelect={(candidateId) => select(selected.generator.id, candidateId)}
+              onUpload={(file) => void upload(selected.generator.id, file)}
+            />
+          </div>
+        </div>
+      ) : (
+        <EmptyState
+          compact
+          icon={parentKind === "character" ? <Shirt size={24} /> : <Sparkles size={24} />}
+          title={`No ${title.toLowerCase()} yet`}
+          description={`Add ${article} ${noun.toLowerCase()} to develop another reusable option.`}
+          action={<Button onClick={add}><Plus size={15} /> Add {noun.toLowerCase()}</Button>}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleteId)}
+        onOpenChange={(open) => !open && setDeleteId(undefined)}
+        title={`Delete ${noun.toLowerCase()}?`}
+        description={<>The {noun.toLowerCase()} and its generation history will be removed from this project view.</>}
+        onConfirm={() => {
+          updateVariants((items) => {
+            const index = items.findIndex((variant) => variant.id === deleteId);
+            if (index >= 0) items.splice(index, 1);
+          }, `Delete ${noun.toLowerCase()}`);
+          setDeleteId(undefined);
+        }}
+      />
+    </section>
+  );
+}
+
+export function CharacterEditor({
+  entity,
+  show,
+  scope,
+  update,
+}: {
+  entity: Character;
+  show: ShowProject;
+  scope: ScopeRef;
+  update: EntityUpdate<Character>;
+}) {
+  const { generate, select, upload } = useGenerationActions(show.id);
+  const allReferences = getReferenceOptions(show, scope, "video");
+
+  return (
+    <div className="entity-editor">
+      <EditableName entity={entity} update={update} />
+      <div className="entity-editor__intro">
+        <span className="entity-avatar"><UserRound size={23} /></span>
+        <div><strong>Character profile</strong><p>One living source of truth for appearance, personality, history, and voice direction.</p></div>
+      </div>
+      <PromptEditor
+        label="Character notes"
+        value={entity.notes}
+        options={allReferences}
+        rows={10}
+        placeholder="Appearance, personality, backstory, voice description, relationships, mannerisms…"
+        onChange={(value) =>
+          update(
+            (draft) => {
+              draft.notes = value;
+              draft.updatedAt = nowIso();
+            },
+            "Edit character notes",
+            `character:${entity.id}:notes`,
+          )
+        }
+      />
+      <div className="generator-pair">
+        <GeneratorCard
+          title="Character sheet"
+          description="Three visual identity options grounded in the show style."
+          provider={show.config.providers.image}
+          slot={entity.characterSheet}
+          prompt={entity.notes}
+          referenceOptions={allReferences}
+          onGenerate={() => generate(entity.characterSheet.id, entity.notes)}
+          onSelect={(candidateId) => select(entity.characterSheet.id, candidateId)}
+          onUpload={(file) => void upload(entity.characterSheet.id, file)}
+        />
+        <GeneratorCard
+          title="Character voice"
+          description="Three reusable voice identities for future dialog."
+          provider={show.config.providers.voice}
+          slot={entity.voice}
+          prompt={entity.notes}
+          referenceOptions={allReferences}
+          onGenerate={() => generate(entity.voice.id, entity.notes)}
+          onSelect={(candidateId) => select(entity.voice.id, candidateId)}
+          onUpload={(file) => void upload(entity.voice.id, file)}
+        />
+      </div>
+      <VariantCollection
+        title="Outfits"
+        description="Reusable looks generated from the selected character sheet."
+        noun="Outfit"
+        parentKind="character"
+        variants={entity.outfits}
+        show={show}
+        scope={scope}
+        baseSlot={entity.characterSheet}
+        updateVariants={(recipe, label, coalesceKey) =>
+          update((draft) => recipe(draft.outfits), label, coalesceKey)
+        }
+      />
+    </div>
+  );
+}
+
+function PlaceOrObjectEditor<T extends Location | ObjectAsset>({
+  entity,
+  show,
+  scope,
+  update,
+}: {
+  entity: T;
+  show: ShowProject;
+  scope: ScopeRef;
+  update: EntityUpdate<T>;
+}) {
+  const { generate, select, upload } = useGenerationActions(show.id);
+  const referenceOptions = getReferenceOptions(show, scope, "image");
+  const isLocation = entity.kind === "location";
+
+  return (
+    <div className="entity-editor">
+      <EditableName entity={entity} update={update} />
+      <div className="entity-editor__intro">
+        <span className="entity-avatar">{isLocation ? <MapPin size={22} /> : <Package size={22} />}</span>
+        <div><strong>{isLocation ? "Location" : "Object"} profile</strong><p>Define the canonical version before creating angles, conditions, or states.</p></div>
+      </div>
+      <PromptEditor
+        label={`${isLocation ? "Location" : "Object"} description`}
+        value={entity.prompt}
+        options={referenceOptions}
+        rows={7}
+        placeholder={isLocation ? "Describe architecture, geography, palette, materials, lighting, era, mood, and identifying details…" : "Describe shape, scale, materials, condition, era, markings, and identifying details…"}
+        onChange={(value) =>
+          update(
+            (draft) => {
+              draft.prompt = value;
+              draft.updatedAt = nowIso();
+            },
+            `Edit ${entity.kind} prompt`,
+            `${entity.kind}:${entity.id}:prompt`,
+          )
+        }
+      />
+      <GeneratorCard
+        title={`Primary ${isLocation ? "location" : "object"}`}
+        description="Choose the canonical image used to ground future variations and scenes."
+        provider={show.config.providers.image}
+        slot={entity.generator}
+        prompt={entity.prompt}
+        referenceOptions={referenceOptions}
+        onGenerate={() => generate(entity.generator.id, entity.prompt)}
+        onSelect={(candidateId) => select(entity.generator.id, candidateId)}
+        onUpload={(file) => void upload(entity.generator.id, file)}
+      />
+      <VariantCollection
+        title="Variations"
+        description={isLocation ? "Alternate angles, lighting, weather, eras, or day and night states." : "Alternate angles, states, damage, scale references, or functional modes."}
+        noun="Variation"
+        parentKind={isLocation ? "location" : "object"}
+        variants={entity.variations}
+        show={show}
+        scope={scope}
+        baseSlot={entity.generator}
+        updateVariants={(recipe, label, coalesceKey) =>
+          update((draft) => recipe(draft.variations), label, coalesceKey)
+        }
+      />
+    </div>
+  );
+}
+
+export function LocationEditor(props: {
+  entity: Location;
+  show: ShowProject;
+  scope: ScopeRef;
+  update: EntityUpdate<Location>;
+}) {
+  return <PlaceOrObjectEditor {...props} />;
+}
+
+export function ObjectEditor(props: {
+  entity: ObjectAsset;
+  show: ShowProject;
+  scope: ScopeRef;
+  update: EntityUpdate<ObjectAsset>;
+}) {
+  return <PlaceOrObjectEditor {...props} />;
+}
+
+export function AudioEditor({
+  entity,
+  show,
+  scope,
+  update,
+}: {
+  entity: AudioAsset;
+  show: ShowProject;
+  scope: ScopeRef;
+  update: EntityUpdate<AudioAsset>;
+}) {
+  const { generate, select, upload } = useGenerationActions(show.id);
+  const referenceOptions = getReferenceOptions(show, scope, "audio");
+  const isMusic = entity.kind === "music";
+
+  return (
+    <div className="entity-editor">
+      <EditableName entity={entity} update={update} />
+      <div className="entity-editor__intro">
+        <span className="entity-avatar"><Volume2 size={22} /></span>
+        <div><strong>{isMusic ? "Music cue" : "Sound effect"}</strong><p>Describe timing, texture, energy, mix perspective, and emotional purpose.</p></div>
+      </div>
+      <div className="prompt-with-duration">
+        <PromptEditor
+          label={isMusic ? "Music description" : "Sound effect description"}
+          value={entity.prompt}
+          options={referenceOptions}
+          rows={6}
+          placeholder={isMusic ? "Genre, tempo, instruments, arc, emotion, production era, and ending behavior…" : "Source, intensity, perspective, environment, attack, decay, and texture…"}
+          onChange={(value) =>
+            update(
+              (draft) => {
+                draft.prompt = value;
+                draft.updatedAt = nowIso();
+              },
+              `Edit ${isMusic ? "music" : "sound effect"} prompt`,
+              `audio:${entity.id}:prompt`,
+            )
+          }
+        />
+        <Field label="Duration" hint="Seconds" className="duration-field">
+          <div className="duration-input"><Clock3 size={15} /><TextInput
+            type="number"
+            min={isMusic ? 3 : 0.5}
+            max={isMusic ? 600 : 30}
+            step={isMusic ? 1 : 0.5}
+            value={entity.durationSeconds}
+            onChange={(event) =>
+              update(
+                (draft) => {
+                  const minimum = isMusic ? 3 : 0.5;
+                  const maximum = isMusic ? 600 : 30;
+                  draft.durationSeconds = Math.min(maximum, Math.max(minimum, Number(event.target.value)));
+                },
+                "Change duration",
+                `audio:${entity.id}:duration`,
+              )
+            }
+          /></div>
+        </Field>
+      </div>
+      <GeneratorCard
+        title={isMusic ? "Music options" : "Sound options"}
+        description={`Generate three ${entity.durationSeconds}-second candidates.`}
+        provider={show.config.providers.voice}
+        slot={entity.generator}
+        prompt={entity.prompt}
+        referenceOptions={referenceOptions}
+        onGenerate={() => generate(entity.generator.id, entity.prompt)}
+        onSelect={(candidateId) => select(entity.generator.id, candidateId)}
+        onUpload={(file) => void upload(entity.generator.id, file)}
+      />
+      <VariantCollection
+        title="Variations"
+        description={isMusic ? "Alternate arrangements, moods, instrumentation, or endings." : "Alternate intensity, distance, environment, or performance."}
+        noun="Variation"
+        parentKind={isMusic ? "music" : "soundEffect"}
+        variants={entity.variations}
+        show={show}
+        scope={scope}
+        baseSlot={entity.generator}
+        updateVariants={(recipe, label, coalesceKey) =>
+          update((draft) => recipe(draft.variations), label, coalesceKey)
+        }
+      />
+    </div>
+  );
+}
+
+function DialogueCard({
+  line,
+  index,
+  show,
+  scope,
+  onUpdate,
+  onDelete,
+}: {
+  line: DialogueLine;
+  index: number;
+  show: ShowProject;
+  scope: ScopeRef;
+  onUpdate: (recipe: (line: DialogueLine) => void, label: string, coalesceKey?: string) => void;
+  onDelete: () => void;
+}) {
+  const { generate, select, upload } = useGenerationActions(show.id);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const characters = getCharacterChoices(show, scope);
+  const referenceOptions = getReferenceOptions(show, scope, "audio");
+  const character = characters.find((candidate) => candidate.id === line.characterId);
+  const characterVoice = character ? selectedCandidate(character.voice) : undefined;
+  const characterVoiceReady = Boolean(characterVoice?.provider?.voiceId);
+  const generationPrompt: PromptValue = useMemo(
+    () => ({
+      text: `${line.spokenText.text}\n\nDirector notes: ${line.directorNotes.text}`,
+      referenceIds: Array.from(new Set([...line.spokenText.referenceIds, ...line.directorNotes.referenceIds])),
+    }),
+    [line.directorNotes, line.spokenText],
+  );
+
+  return (
+    <article className="dialogue-card">
+      <div className="dialogue-card__header">
+        <span className="dialogue-card__number">{String(index + 1).padStart(2, "0")}</span>
+        <div><strong>Dialog line</strong><small>{character?.name ?? "No character selected"}</small></div>
+        <Button variant="ghost" size="icon" aria-label="Delete dialog line" onClick={() => setConfirmOpen(true)}><Trash2 size={15} /></Button>
+      </div>
+      <div className="dialogue-card__fields">
+        <Field label="Character">
+          <select
+            value={line.characterId ?? ""}
+            onChange={(event) =>
+              onUpdate((draft) => void (draft.characterId = event.target.value || undefined), "Choose dialog character")
+            }
+          >
+            <option value="">Select a character…</option>
+            {characters.map((option) => <option value={option.id} key={option.id}>{option.name}</option>)}
+          </select>
+        </Field>
+        <PromptEditor
+          label="Text to say"
+          value={line.spokenText}
+          options={referenceOptions}
+          rows={3}
+          placeholder="Write the exact line…"
+          onChange={(value) =>
+            onUpdate((draft) => void (draft.spokenText = value), "Edit dialog text", `dialogue:${line.id}:text`)
+          }
+        />
+        <PromptEditor
+          label="Director notes"
+          value={line.directorNotes}
+          options={referenceOptions}
+          rows={3}
+          placeholder="Performance, pace, emotional subtext, breaths, pronunciation…"
+          onChange={(value) =>
+            onUpdate((draft) => void (draft.directorNotes = value), "Edit director notes", `dialogue:${line.id}:notes`)
+          }
+        />
+      </div>
+      <GeneratorCard
+        title="Line readings"
+        description="Generate three performances using the selected character voice."
+        provider={show.config.providers.voice}
+        slot={line.generator}
+        prompt={generationPrompt}
+        referenceOptions={referenceOptions}
+        disabledReason={!character
+          ? "Choose a character first"
+          : !characterVoice
+            ? "Select a voice for this character first"
+            : !characterVoiceReady
+              ? "Save a generated ElevenLabs voice for this character first"
+              : undefined}
+        onGenerate={() => generate(line.generator.id, generationPrompt)}
+        onSelect={(candidateId) => select(line.generator.id, candidateId)}
+        onUpload={(file) => void upload(line.generator.id, file)}
+      />
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title="Delete this dialog line?"
+        description="The line and its reading options will be removed from the scene."
+        onConfirm={onDelete}
+      />
+    </article>
+  );
+}
+
+export function SceneEditor({
+  entity,
+  show,
+  scope,
+  update,
+}: {
+  entity: Scene;
+  show: ShowProject;
+  scope: ScopeRef;
+  update: EntityUpdate<Scene>;
+}) {
+  const { generate, select, upload } = useGenerationActions(show.id);
+  const referenceOptions = getReferenceOptions(show, scope, "video");
+
+  return (
+    <div className="entity-editor">
+      <EditableName entity={entity} update={update} />
+      <div className="entity-editor__intro">
+        <span className="entity-avatar"><Sparkles size={22} /></span>
+        <div><strong>Scene clip</strong><p>Describe one generated video unit. Episodes arrange selected scene clips in order.</p></div>
+      </div>
+      <div className="prompt-with-duration">
+        <PromptEditor
+          label="Scene description"
+          value={entity.prompt}
+          options={referenceOptions}
+          rows={8}
+          placeholder="Describe characters, location, blocking, action, camera, lighting, pace, and sound context. Use @ to ground the scene…"
+          onChange={(value) =>
+            update(
+              (draft) => {
+                draft.prompt = value;
+                draft.updatedAt = nowIso();
+              },
+              "Edit scene prompt",
+              `scene:${entity.id}:prompt`,
+            )
+          }
+        />
+        <Field label="Duration" hint="Seconds" className="duration-field">
+          <div className="duration-input"><Clock3 size={15} /><TextInput
+            type="number"
+            min={1}
+            max={120}
+            value={entity.durationSeconds}
+            onChange={(event) =>
+              update(
+                (draft) => void (draft.durationSeconds = Math.max(1, Number(event.target.value))),
+                "Change scene duration",
+                `scene:${entity.id}:duration`,
+              )
+            }
+          /></div>
+        </Field>
+      </div>
+      <GeneratorCard
+        title="Scene video"
+        description={`Generate three ${entity.durationSeconds}-second video options.`}
+        provider={show.config.providers.video}
+        slot={entity.generator}
+        prompt={entity.prompt}
+        referenceOptions={referenceOptions}
+        onGenerate={() => generate(entity.generator.id, entity.prompt)}
+        onSelect={(candidateId) => select(entity.generator.id, candidateId)}
+        onUpload={(file) => void upload(entity.generator.id, file)}
+      />
+
+      <section className="dialogue-section">
+        <div className="nested-section__heading">
+          <div><h2>Dialog lines</h2><p>Ordered performances available to this scene and its render pipeline.</p></div>
+          <Button
+            onClick={() =>
+              update(
+                (draft) => void draft.dialogueLines.push(createDialogueLine(draft.dialogueLines.length + 1)),
+                "Add dialog line",
+              )
+            }
+          ><Plus size={15} /> Add line</Button>
+        </div>
+        {entity.dialogueLines.length ? (
+          <div className="dialogue-list">
+            {entity.dialogueLines.map((line, index) => (
+              <DialogueCard
+                key={line.id}
+                line={line}
+                index={index}
+                show={show}
+                scope={scope}
+                onUpdate={(recipe, label, coalesceKey) =>
+                  update(
+                    (draft) => {
+                      const target = draft.dialogueLines.find((candidate) => candidate.id === line.id);
+                      if (target) {
+                        recipe(target);
+                        target.updatedAt = nowIso();
+                      }
+                    },
+                    label,
+                    coalesceKey,
+                  )
+                }
+                onDelete={() =>
+                  update(
+                    (draft) => {
+                      draft.dialogueLines = draft.dialogueLines.filter((candidate) => candidate.id !== line.id);
+                    },
+                    "Delete dialog line",
+                  )
+                }
+              />
+            ))}
+          </div>
+        ) : (
+          <EmptyState
+            compact
+            icon={<MessageSquareText size={24} />}
+            title="No dialog yet"
+            description="Add ordered lines, assign characters, and choose from three generated performances."
+            action={<Button onClick={() => update((draft) => void draft.dialogueLines.push(createDialogueLine(1)), "Add dialog line")}><Plus size={15} /> Add first line</Button>}
+          />
+        )}
+      </section>
+    </div>
+  );
+}

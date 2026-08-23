@@ -1,0 +1,184 @@
+import { Check, Clock3, History, RefreshCw, Sparkles, Upload } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { GeneratorSlot, PromptValue, ReferenceOption } from "../domain/model";
+import { useProviderStatus } from "../state/providers";
+import { MediaPreview } from "./MediaPreview";
+import { Badge, Button } from "./ui";
+
+const accepts = {
+  image: "image/*",
+  audio: "audio/*",
+  voice: "audio/*",
+  video: "video/*",
+} as const;
+
+export function GeneratorCard({
+  title,
+  description,
+  provider,
+  slot,
+  prompt,
+  referenceOptions,
+  onGenerate,
+  onSelect,
+  onUpload,
+  disabledReason,
+}: {
+  title: string;
+  description: string;
+  provider: string;
+  slot: GeneratorSlot;
+  prompt: PromptValue;
+  referenceOptions: ReferenceOption[];
+  onGenerate: () => void;
+  onSelect: (candidateId: string) => void;
+  onUpload: (file: File) => void;
+  disabledReason?: string;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { status: providerStatus, loading: providersLoading } = useProviderStatus();
+  const [viewBatchId, setViewBatchId] = useState(slot.activeBatchId ?? slot.batches.at(-1)?.id);
+  useEffect(() => {
+    setViewBatchId(slot.activeBatchId ?? slot.batches.at(-1)?.id);
+  }, [slot.activeBatchId, slot.batches.length]);
+
+  const batch = slot.batches.find((candidate) => candidate.id === viewBatchId) ?? slot.batches.at(-1);
+  const running = slot.batches.some((candidate) => candidate.status === "running" || candidate.status === "queued");
+  const voicePromotionRunning = slot.batches.some((item) =>
+    item.candidates.some((candidate) => candidate.provider?.promotionStatus === "saving"),
+  );
+  const unresolved = useMemo(
+    () =>
+      prompt.referenceIds.filter((id) => {
+        const reference = referenceOptions.find((option) => option.id === id);
+        return !reference?.available;
+      }).length,
+    [prompt.referenceIds, referenceOptions],
+  );
+  const providerKey = slot.mediaKind === "image"
+    ? "openai"
+    : slot.mediaKind === "video"
+      ? "seedance"
+      : "elevenlabs";
+  const connection = providerStatus?.providers[providerKey];
+  const providerDisabledReason = !providersLoading && connection && !connection.available
+    ? providerKey === "seedance"
+      ? "Seedance is not configured yet—upload a clip for now"
+      : `${connection.label} key was not found in the shared environment`
+    : undefined;
+  const promptDisabledReason = !prompt.text.trim() ? "Write a prompt before generating" : undefined;
+  const effectiveDisabledReason = disabledReason ?? providerDisabledReason ?? promptDisabledReason;
+
+  return (
+    <section className="generator-card">
+      <div className="generator-card__header">
+        <div className="generator-card__title">
+          <span className="generator-card__spark"><Sparkles size={17} /></span>
+          <div>
+            <h3>{title}</h3>
+            <p>{description}</p>
+          </div>
+        </div>
+        <Badge tone={connection?.available ? "good" : providersLoading ? "warn" : "neutral"}>
+          {connection?.available ? "● " : ""}{provider}
+        </Badge>
+      </div>
+
+      <div className="generator-card__toolbar">
+        <div className="generator-card__actions">
+          <Button
+            variant="primary"
+            onClick={onGenerate}
+            disabled={running || unresolved > 0 || Boolean(effectiveDisabledReason)}
+            title={effectiveDisabledReason ?? (unresolved ? "Resolve referenced media before generating" : undefined)}
+          >
+            {running ? <RefreshCw className="spin" size={15} /> : <Sparkles size={15} />}
+            {running ? "Generating 3…" : batch ? "Generate again" : "Generate 3"}
+          </Button>
+          <Button onClick={() => inputRef.current?.click()}>
+            <Upload size={15} /> Upload
+          </Button>
+          <input
+            ref={inputRef}
+            className="visually-hidden"
+            type="file"
+            accept={accepts[slot.mediaKind]}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) onUpload(file);
+              event.target.value = "";
+            }}
+          />
+        </div>
+        {effectiveDisabledReason ? (
+          <span className="generator-card__warning">{effectiveDisabledReason}</span>
+        ) : unresolved ? (
+          <span className="generator-card__warning">{unresolved} unresolved reference{unresolved === 1 ? "" : "s"}</span>
+        ) : (
+          <span className="generator-card__meta">
+            <Clock3 size={13} /> Inputs are snapshotted at generation time
+          </span>
+        )}
+      </div>
+
+      {slot.batches.length > 1 ? (
+        <div className="batch-tabs" aria-label="Generation history">
+          <History size={14} />
+          {slot.batches.map((item, index) => (
+            <button
+              type="button"
+              className={item.id === batch?.id ? "is-active" : ""}
+              key={item.id}
+              onClick={() => setViewBatchId(item.id)}
+            >
+              Batch {index + 1}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {batch ? (
+        <div className="candidate-grid">
+          {batch.candidates.map((candidate, index) => {
+            const selected = slot.selectedCandidateId === candidate.id;
+            return (
+              <article className={`candidate ${selected ? "is-selected" : ""}`} key={candidate.id}>
+                <div className="candidate__preview"><MediaPreview candidate={candidate} /></div>
+                <div className="candidate__footer">
+                  <div>
+                    <strong>{candidate.source === "uploaded" ? candidate.fileName : `Option ${index + 1}`}</strong>
+                    <small title={candidate.errorMessage ?? candidate.provider?.model}>
+                      {candidate.provider?.promotionStatus === "saving"
+                        ? "Saving voice to ElevenLabs…"
+                        : candidate.errorMessage ?? candidate.provider?.model ?? candidate.status}
+                    </small>
+                  </div>
+                  <Button
+                    size="small"
+                    variant={selected ? "primary" : "secondary"}
+                    disabled={candidate.status !== "complete" || voicePromotionRunning}
+                    onClick={() => onSelect(candidate.id)}
+                  >
+                    {selected ? <Check size={14} /> : null}
+                    {selected
+                      ? "Selected"
+                      : candidate.provider?.promotionStatus === "saving"
+                        ? "Saving…"
+                      : candidate.provider?.generatedVoiceId && !candidate.provider.voiceId
+                        ? "Save & select"
+                        : "Select"}
+                  </Button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="generator-card__empty">
+          <span>{slot.mediaKind === "voice" ? "Voice options" : `${slot.mediaKind} options`} will appear here.</span>
+          <small>Each generation creates three candidates and keeps its history.</small>
+        </div>
+      )}
+    </section>
+  );
+}

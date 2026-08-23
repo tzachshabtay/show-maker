@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { createEntity, createEpisode, createShow, createVariant } from "./factories";
+
+describe("domain factories", () => {
+  it("creates a show with production-safe defaults", () => {
+    const show = createShow("Signal House");
+    expect(show.name).toBe("Signal House");
+    expect(show.config.canvas).toMatchObject({ width: 1920, height: 1080, frameRate: 24 });
+    expect(show.common.scenes).toEqual([]);
+    expect(show.episodes).toEqual([]);
+  });
+
+  it("gives independent character sheet and voice slots", () => {
+    const character = createEntity("characters", 1);
+    expect(character.kind).toBe("character");
+    if (character.kind !== "character") throw new Error("Expected a character");
+    expect(character.characterSheet.id).not.toBe(character.voice.id);
+    expect(character.characterSheet.mediaKind).toBe("image");
+    expect(character.voice.mediaKind).toBe("voice");
+  });
+
+  it("keeps episode resources separate from the Common library", () => {
+    const show = createShow("Signal House");
+    const episode = createEpisode("Pilot", 1);
+    episode.library.locations.push(createEntity("locations", 1) as never);
+    show.episodes.push(episode);
+    expect(show.common.locations).toHaveLength(0);
+    expect(show.episodes[0]?.library.locations).toHaveLength(1);
+  });
+
+  it("maps variation output type to its parent", () => {
+    expect(createVariant("location", 1).generator.mediaKind).toBe("image");
+    expect(createVariant("music", 1).generator.mediaKind).toBe("audio");
+  });
+});
+

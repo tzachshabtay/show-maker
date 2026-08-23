@@ -1,0 +1,82 @@
+# Show Maker
+
+Show Maker is a local-first production workspace for building AI-assisted shows from a reusable show bible, recurring assets, episode-specific material, and ordered scene timelines.
+
+## Current vertical slice
+
+- First-run empty show library and new-show flow
+- Editable show and episode names
+- Show configuration with style prompt, image references, resolution, frame rate, audio, export, and provider defaults
+- Common and episode-specific libraries for characters, locations, objects, music, sound effects, and scenes
+- Reusable three-candidate generation UI with parallel jobs, selection, regeneration history, and uploads
+- Character sheets, voices, and outfit variants
+- Location, object, music, and sound-effect variants
+- Scene video, duration, ordered dialog lines, character assignment, director notes, and line readings
+- Context-filtered `@` reference explorer backed by stable IDs
+- Episode timelines containing local scenes and live-linked Common scenes
+- Preview/render readiness validation
+- IndexedDB autosave for structured state and uploaded preview blobs
+- Persistent undo/redo history with text-edit coalescing
+- Real OpenAI `gpt-image-2` generation for character sheets, outfits, locations, objects, and their variations
+- Real ElevenLabs voice design previews, save-on-selection voice identities, dialog speech, music, and sound effects
+- Provider readiness surfaced in the landing page, Settings, and every generator card
+
+Seedance video generation is the remaining provider stub. Scene uploads, timeline preview validation, and render-readiness flows remain usable while its adapter is added.
+
+## Run the browser preview
+
+```bash
+pnpm install
+pnpm dev
+```
+
+Open <http://127.0.0.1:1420>.
+
+### Shared provider credentials
+
+The local Vite provider bridge reads credentials server-side from:
+
+```text
+../AI Assets Library/demos/space-invaders/.env
+```
+
+It currently recognizes `OPENAI_API_KEY` and `ELEVENLABS_API_KEY`, with optional `OPENAI_IMAGE_MODEL` and `ELEVENLABS_OUTPUT_FORMAT` overrides. Set `SHOW_MAKER_SHARED_ENV_PATH` to point at a different shared environment file. No key is copied into this repository, exposed through a `VITE_*` variable, sent to browser JavaScript, or written into project history.
+
+OpenAI images use low-quality draft generation during this development pass. Each Generate action requests three billable options. ElevenLabs Voice Design produces three auditionable previews; a preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**.
+
+## Run tests and build
+
+```bash
+pnpm test
+pnpm build
+```
+
+## Run the desktop shell
+
+The Tauri 2 shell is scaffolded in `src-tauri`. Install the stable Rust toolchain first, then run:
+
+```bash
+pnpm tauri dev
+```
+
+The current machine already has Xcode, FFmpeg, ffprobe, and SQLite. Rust/Cargo is the only missing native-build prerequisite.
+
+## Architecture direction
+
+Feature code depends on domain-level concepts rather than Tauri plugins. The browser preview currently uses IndexedDB through `src/platform/web`. Native adapters will replace this with:
+
+- SQLite for normalized project data and command history
+- User-selected project folders for content-addressed media
+- Keychain or Stronghold for provider credentials
+- Durable native generation jobs
+- Bundled FFmpeg/ffprobe sidecars for proxies, previews, and renders
+
+Generated and uploaded media should remain immutable. Regeneration adds a batch; it never destroys previous candidates. Undo reverses project state and selection, but cannot reverse a provider charge that has already been submitted.
+
+## MVP assumptions
+
+- Common scenes remain linked when inserted into episodes.
+- Episode content can reference Common content and its own episode, not other episodes.
+- Character voice options represent reusable voice identities; dialog options are individual readings.
+- A scene is initially one selected video clip with ordered dialog assets; detailed cue timing and audio mixing will be added with the render pipeline.
+- Preview concatenates selected proxies; Render uses selected full-quality media.

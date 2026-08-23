@@ -1,0 +1,408 @@
+import { useCallback } from "react";
+import type {
+  GenerationBatch,
+  GeneratorSlot,
+  MediaCandidate,
+  PromptValue,
+  ShowProject,
+} from "../domain/model";
+import { createId, nowIso } from "../domain/factories";
+import {
+  findGenerationContext,
+  findGeneratorSlot,
+  resolveTextReference,
+} from "../domain/queries";
+import { selectedCandidate } from "../domain/references";
+import {
+  base64ToBlob,
+  blobToBase64,
+  promoteDesignedVoice,
+  requestProviderGeneration,
+  type GenerationReferencePayload,
+} from "../platform/providers";
+import { loadMediaBlob, saveMediaBlob } from "../platform/web/database";
+import { useWorkspace } from "../state/workspace";
+
+const voicePromotionLocks = new Set<string>();
+const MAX_IMAGE_REFERENCES = 16;
+
+function finishBatch(slot: GeneratorSlot, batchId: string) {
+  const batch = slot.batches.find((candidate) => candidate.id === batchId);
+  if (!batch) return;
+  const complete = batch.candidates.filter((candidate) => candidate.status === "complete").length;
+  const failed = batch.candidates.filter((candidate) => candidate.status === "failed").length;
+  const pending = batch.candidates.length - complete - failed;
+  if (pending > 0) batch.status = "running";
+  else if (complete === batch.candidates.length) batch.status = "complete";
+  else if (complete > 0) batch.status = "partial";
+  else batch.status = "failed";
+}
+
+function candidateInSlot(slot: GeneratorSlot, candidateId: string) {
+  return slot.batches
+    .flatMap((batch) => batch.candidates)
+    .find((candidate) => candidate.id === candidateId);
+}
+
+function readableError(error: unknown) {
+  return error instanceof Error ? error.message : "Generation failed unexpectedly.";
+}
+
+async function referencePayload(
+  blobId: string,
+  name: string,
+  role: GenerationReferencePayload["role"],
+): Promise<GenerationReferencePayload | undefined> {
+  const blob = await loadMediaBlob(blobId);
+  if (!blob || !blob.type.startsWith("image/")) return undefined;
+  return {
+    name,
+    mimeType: blob.type,
+    dataBase64: await blobToBase64(blob),
+    role,
+  };
+}
+
+async function resolveImageReferences(
+  show: ShowProject,
+  slot: GeneratorSlot,
+  prompt: PromptValue,
+) {
+  if (slot.mediaKind !== "image") return [];
+  const context = findGenerationContext(show, slot.id);
+  const references: GenerationReferencePayload[] = [];
+  const usedBlobIds = new Set<string>();
+
+  const referencedSlotIds = [
+    ...(context?.implicitReferenceSlots.map((referenceSlot) => referenceSlot.id) ?? []),
+    ...prompt.referenceIds
+      .filter((id) => id.startsWith("slot:"))
+      .map((id) => id.slice(5)),
+  ];
+  for (const referencedSlotId of new Set(referencedSlotIds)) {
+    const referencedSlot = findGeneratorSlot(show, referencedSlotId);
+    const candidate = referencedSlot ? selectedCandidate(referencedSlot) : undefined;
+    if (!candidate?.blobId || usedBlobIds.has(candidate.blobId)) continue;
+    const payload = await referencePayload(
+      candidate.blobId,
+      candidate.fileName ?? candidate.label,
+      "identity",
+    );
+    if (payload) {
+      references.push(payload);
+      usedBlobIds.add(candidate.blobId);
+    }
+  }
+
+  for (const styleReference of show.config.styleReferences) {
+    if (!styleReference.blobId || usedBlobIds.has(styleReference.blobId)) continue;
+    const payload = await referencePayload(
+      styleReference.blobId,
+      styleReference.name,
+      "style",
+    );
+    if (payload) {
+      references.push(payload);
+      usedBlobIds.add(styleReference.blobId);
+    }
+  }
+
+  if (references.length > MAX_IMAGE_REFERENCES) {
+    throw new Error(
+      `This generation has ${references.length} image references; the provider supports at most ${MAX_IMAGE_REFERENCES}. Remove a style or @ reference and try again.`,
+    );
+  }
+  return references;
+}
+
+function referenceText(
+  show: ShowProject,
+  prompt: PromptValue,
+  implicitSlots: GeneratorSlot[] = [],
+) {
+  const values = prompt.referenceIds
+    .filter((id) => id.startsWith("text:"))
+    .map((id) => resolveTextReference(show, id)?.trim())
+    .filter((value): value is string => Boolean(value));
+  const referencedSlots = [
+    ...implicitSlots,
+    ...prompt.referenceIds
+      .filter((id) => id.startsWith("slot:"))
+      .map((id) => findGeneratorSlot(show, id.slice(5)))
+      .filter((slot): slot is GeneratorSlot => Boolean(slot)),
+  ];
+  for (const slot of referencedSlots) {
+    const candidate = selectedCandidate(slot);
+    const sourceDescription = candidate?.snapshot?.prompt.trim();
+    if (sourceDescription) values.push(sourceDescription);
+    else if (candidate?.fileName || candidate?.label) {
+      values.push(`Selected project reference: ${candidate.fileName ?? candidate.label}`);
+    }
+  }
+  return Array.from(new Set(values));
+}
+
+export function useGenerationActions(showId: string) {
+  const { document, mutate, systemMutate } = useWorkspace();
+
+  const generate = useCallback(
+    async (slotId: string, prompt: PromptValue) => {
+      const currentShow = document.shows.find((show) => show.id === showId);
+      if (!currentShow) return;
+      const currentSlot = findGeneratorSlot(currentShow, slotId);
+      if (!currentSlot) return;
+
+      const context = findGenerationContext(currentShow, slotId);
+      const batchId = createId("batch");
+      const timestamp = nowIso();
+      const snapshot = {
+        prompt: prompt.text,
+        referenceIds: [...prompt.referenceIds],
+        stylePrompt: currentShow.config.stylePrompt.text,
+        styleReferenceIds: currentShow.config.styleReferences.map((reference) => reference.id),
+        configRevision: currentShow.config.revision,
+        capturedAt: timestamp,
+      };
+      const candidates: MediaCandidate[] = Array.from({ length: 3 }, (_, index) => ({
+        id: createId("candidate"),
+        mediaKind: currentSlot.mediaKind,
+        source: "generated",
+        status: "generating",
+        label: `Option ${index + 1}`,
+        createdAt: timestamp,
+        previewSeed: `${batchId}-${index}`,
+        snapshot,
+      }));
+      const batch: GenerationBatch = {
+        id: batchId,
+        requestedAt: timestamp,
+        status: "running",
+        candidates,
+      };
+
+      mutate(
+        (draft) => {
+          const show = draft.shows.find((candidate) => candidate.id === showId);
+          if (!show) return;
+          const slot = findGeneratorSlot(show as ShowProject, slotId);
+          if (!slot) return;
+          slot.batches.push(batch);
+          slot.activeBatchId = batchId;
+          show.updatedAt = timestamp;
+        },
+        { label: `Generate ${currentSlot.mediaKind} options` },
+      );
+
+      try {
+        const voiceCandidate = context?.dialogue?.character
+          ? selectedCandidate(context.dialogue.character.voice)
+          : undefined;
+        const options = await requestProviderGeneration({
+          purpose: currentSlot.purpose,
+          prompt: prompt.text,
+          stylePrompt: currentShow.config.stylePrompt.text,
+          referenceText: referenceText(
+            currentShow,
+            prompt,
+            context?.implicitReferenceSlots,
+          ),
+          references: await resolveImageReferences(currentShow, currentSlot, prompt),
+          optionCount: 3,
+          canvas: {
+            width: currentShow.config.canvas.width,
+            height: currentShow.config.canvas.height,
+          },
+          durationSeconds: context?.durationSeconds,
+          voiceId: voiceCandidate?.provider?.voiceId,
+          speechText: context?.dialogue?.spokenText,
+          direction: context?.dialogue?.direction,
+        });
+
+        await Promise.all(
+          candidates.map(async (candidate, index) => {
+            const option = options[index];
+            if (!option?.dataBase64 || !option.mimeType || option.error) {
+              systemMutate((draft) => {
+                const show = draft.shows.find((item) => item.id === showId);
+                if (!show) return;
+                const slot = findGeneratorSlot(show as ShowProject, slotId);
+                const target = slot ? candidateInSlot(slot, candidate.id) : undefined;
+                if (!slot || !target) return;
+                target.status = "failed";
+                target.errorMessage = option?.error ?? "The provider returned no media for this option.";
+                finishBatch(slot, batchId);
+              });
+              return;
+            }
+
+            const blob = base64ToBlob(option.dataBase64, option.mimeType);
+            const blobId = createId("blob");
+            await saveMediaBlob(blobId, blob);
+            systemMutate((draft) => {
+              const show = draft.shows.find((item) => item.id === showId);
+              if (!show) return;
+              const slot = findGeneratorSlot(show as ShowProject, slotId);
+              const target = slot ? candidateInSlot(slot, candidate.id) : undefined;
+              if (!slot || !target) return;
+              target.status = "complete";
+              target.blobId = blobId;
+              target.mimeType = option.mimeType;
+              target.byteLength = blob.size;
+              target.fileName = `${context?.ownerName ?? currentSlot.purpose} · Option ${index + 1}`;
+              target.provider = {
+                id: option.provider,
+                model: option.model,
+                generatedVoiceId: option.generatedVoiceId,
+                durationSeconds: option.durationSeconds,
+              };
+              target.errorMessage = undefined;
+              finishBatch(slot, batchId);
+            });
+          }),
+        );
+      } catch (error) {
+        const message = readableError(error);
+        systemMutate((draft) => {
+          const show = draft.shows.find((item) => item.id === showId);
+          if (!show) return;
+          const slot = findGeneratorSlot(show as ShowProject, slotId);
+          const targetBatch = slot?.batches.find((item) => item.id === batchId);
+          if (!slot || !targetBatch) return;
+          targetBatch.candidates.forEach((candidate) => {
+            if (candidate.status === "generating" || candidate.status === "queued") {
+              candidate.status = "failed";
+              candidate.errorMessage = message;
+            }
+          });
+          finishBatch(slot, batchId);
+        });
+      }
+    },
+    [document.shows, mutate, showId, systemMutate],
+  );
+
+  const select = useCallback(
+    async (slotId: string, candidateId: string) => {
+      const currentShow = document.shows.find((show) => show.id === showId);
+      const currentSlot = currentShow ? findGeneratorSlot(currentShow, slotId) : undefined;
+      const candidate = currentSlot ? candidateInSlot(currentSlot, candidateId) : undefined;
+      if (!currentShow || !currentSlot || !candidate) return;
+
+      if (
+        currentSlot.purpose === "character-voice" &&
+        candidate.provider?.generatedVoiceId &&
+        !candidate.provider.voiceId
+      ) {
+        const promotionLockKey = `${showId}:${slotId}`;
+        if (voicePromotionLocks.has(promotionLockKey)) return;
+        voicePromotionLocks.add(promotionLockKey);
+        systemMutate((draft) => {
+          const show = draft.shows.find((item) => item.id === showId);
+          if (!show) return;
+          const slot = findGeneratorSlot(show as ShowProject, slotId);
+          const target = slot ? candidateInSlot(slot, candidateId) : undefined;
+          if (!target?.provider) return;
+          target.provider.promotionStatus = "saving";
+          target.errorMessage = undefined;
+        });
+        try {
+          const context = findGenerationContext(currentShow, slotId);
+          const sourceBatch = currentSlot.batches.find((batch) =>
+            batch.candidates.some((option) => option.id === candidateId),
+          );
+          const generatedIds = (sourceBatch?.candidates ?? [])
+            .map((option) => option.provider?.generatedVoiceId)
+            .filter((id): id is string => Boolean(id));
+          const voiceId = await promoteDesignedVoice({
+            name: context?.ownerName ?? "Show Maker character",
+            description: candidate.snapshot?.prompt ?? "Designed character voice for Show Maker",
+            generatedVoiceId: candidate.provider.generatedVoiceId,
+            playedNotSelectedVoiceIds: generatedIds,
+          });
+          systemMutate((draft) => {
+            const show = draft.shows.find((item) => item.id === showId);
+            if (!show) return;
+            const slot = findGeneratorSlot(show as ShowProject, slotId);
+            const target = slot ? candidateInSlot(slot, candidateId) : undefined;
+            if (!target?.provider) return;
+            target.provider.voiceId = voiceId;
+            target.provider.promotionStatus = undefined;
+            target.errorMessage = undefined;
+          });
+        } catch (error) {
+          systemMutate((draft) => {
+            const show = draft.shows.find((item) => item.id === showId);
+            if (!show) return;
+            const slot = findGeneratorSlot(show as ShowProject, slotId);
+            const target = slot ? candidateInSlot(slot, candidateId) : undefined;
+            if (target) {
+              if (target.provider) target.provider.promotionStatus = "failed";
+              target.errorMessage = `Could not save this voice: ${readableError(error)}`;
+            }
+          });
+          return;
+        } finally {
+          voicePromotionLocks.delete(promotionLockKey);
+        }
+      }
+
+      mutate(
+        (draft) => {
+          const show = draft.shows.find((item) => item.id === showId);
+          if (!show) return;
+          const slot = findGeneratorSlot(show as ShowProject, slotId);
+          if (!slot) return;
+          slot.selectedCandidateId = candidateId;
+          show.updatedAt = nowIso();
+        },
+        { label: "Select media option" },
+      );
+    },
+    [document.shows, mutate, showId, systemMutate],
+  );
+
+  const upload = useCallback(
+    async (slotId: string, file: File) => {
+      const blobId = createId("blob");
+      await saveMediaBlob(blobId, file);
+      const timestamp = nowIso();
+      mutate(
+        (draft) => {
+          const show = draft.shows.find((candidate) => candidate.id === showId);
+          if (!show) return;
+          const slot = findGeneratorSlot(show as ShowProject, slotId);
+          if (!slot) return;
+          const candidateId = createId("candidate");
+          const batchId = createId("batch");
+          slot.batches.push({
+            id: batchId,
+            requestedAt: timestamp,
+            status: "complete",
+            candidates: [
+              {
+                id: candidateId,
+                mediaKind: slot.mediaKind,
+                source: "uploaded",
+                status: "complete",
+                label: file.name,
+                createdAt: timestamp,
+                previewSeed: blobId,
+                blobId,
+                fileName: file.name,
+                mimeType: file.type,
+                byteLength: file.size,
+              },
+            ],
+          });
+          slot.activeBatchId = batchId;
+          slot.selectedCandidateId = candidateId;
+          show.updatedAt = timestamp;
+        },
+        { label: `Upload ${file.name}` },
+      );
+    },
+    [mutate, showId],
+  );
+
+  return { generate, select, upload };
+}

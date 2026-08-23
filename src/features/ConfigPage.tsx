@@ -1,0 +1,286 @@
+import { ImagePlus, Info, SlidersHorizontal, Trash2, Upload } from "lucide-react";
+import { useRef } from "react";
+import { PromptEditor } from "../components/PromptEditor";
+import { StyleReferencePreview } from "../components/MediaPreview";
+import { Badge, Button, Field } from "../components/ui";
+import { createId, nowIso } from "../domain/factories";
+import { getReferenceOptions } from "../domain/references";
+import type { ShowProject } from "../domain/model";
+import { saveMediaBlob } from "../platform/web/database";
+import { useWorkspace } from "../state/workspace";
+
+export function ConfigPage({ show }: { show: ShowProject }) {
+  const { mutate } = useWorkspace();
+  const referenceInput = useRef<HTMLInputElement>(null);
+  const referenceOptions = getReferenceOptions(show, { type: "common" }, "video");
+
+  const updateConfig = (
+    updater: (config: ShowProject["config"]) => void,
+    label: string,
+    coalesceKey?: string,
+  ) => {
+    mutate(
+      (draft) => {
+        const target = draft.shows.find((candidate) => candidate.id === show.id);
+        if (!target) return;
+        updater(target.config as ShowProject["config"]);
+        target.config.revision += 1;
+        target.updatedAt = nowIso();
+      },
+      { label, coalesceKey },
+    );
+  };
+
+  const uploadReferences = async (files: FileList) => {
+    for (const file of Array.from(files)) {
+      const blobId = createId("blob");
+      await saveMediaBlob(blobId, file);
+      updateConfig(
+        (config) => {
+          config.styleReferences.push({
+            id: createId("style-ref"),
+            name: file.name,
+            createdAt: nowIso(),
+            blobId,
+            mimeType: file.type,
+            byteLength: file.size,
+            previewSeed: blobId,
+          });
+        },
+        `Add style reference ${file.name}`,
+      );
+    }
+  };
+
+  return (
+    <div className="page-stack config-page">
+      <header className="page-header">
+        <div>
+          <span className="eyebrow">Show foundation</span>
+          <h1>Configuration</h1>
+          <p>These defaults are snapshotted into every new generation.</p>
+        </div>
+        <Badge tone="accent">Revision {show.config.revision}</Badge>
+      </header>
+
+      <section className="panel panel--padded">
+        <div className="panel-heading">
+          <span className="panel-heading__icon"><ImagePlus size={18} /></span>
+          <div>
+            <h2>Creative style</h2>
+            <p>The visual language shared by characters, locations, objects, and scenes.</p>
+          </div>
+        </div>
+
+        <PromptEditor
+          label="Style prompt"
+          value={show.config.stylePrompt}
+          options={referenceOptions}
+          rows={7}
+          placeholder="Describe the production’s art direction, visual era, palette, texture, lighting, lens language, and overall mood…"
+          onChange={(value) =>
+            updateConfig(
+              (config) => void (config.stylePrompt = value),
+              "Edit style prompt",
+              `show:${show.id}:style-prompt`,
+            )
+          }
+        />
+
+        <div className="style-reference-header">
+          <div>
+            <span className="field__label">Reference images</span>
+            <span className="field__hint">Used alongside the style prompt for every visual generation.</span>
+          </div>
+          <Button onClick={() => referenceInput.current?.click()}><Upload size={15} /> Add images</Button>
+          <input
+            ref={referenceInput}
+            type="file"
+            accept="image/*"
+            multiple
+            className="visually-hidden"
+            onChange={(event) => {
+              if (event.target.files) void uploadReferences(event.target.files);
+              event.target.value = "";
+            }}
+          />
+        </div>
+
+        {show.config.styleReferences.length ? (
+          <div className="style-reference-grid">
+            {show.config.styleReferences.map((reference) => (
+              <figure className="style-reference" key={reference.id}>
+                <div className="style-reference__image"><StyleReferencePreview reference={reference} /></div>
+                <figcaption>
+                  <span title={reference.name}>{reference.name}</span>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={`Remove ${reference.name}`}
+                    onClick={() =>
+                      updateConfig(
+                        (config) => {
+                          config.styleReferences = config.styleReferences.filter((item) => item.id !== reference.id);
+                        },
+                        `Remove style reference ${reference.name}`,
+                      )
+                    }
+                  >
+                    <Trash2 size={14} />
+                  </Button>
+                </figcaption>
+              </figure>
+            ))}
+            <button className="style-reference style-reference--add" onClick={() => referenceInput.current?.click()}>
+              <ImagePlus size={22} /><span>Add reference</span>
+            </button>
+          </div>
+        ) : (
+          <button className="upload-dropzone" onClick={() => referenceInput.current?.click()}>
+            <span><ImagePlus size={23} /></span>
+            <strong>Add visual references</strong>
+            <small>PNG, JPEG, or WebP. You can add several.</small>
+          </button>
+        )}
+      </section>
+
+      <section className="panel panel--padded">
+        <div className="panel-heading">
+          <span className="panel-heading__icon"><SlidersHorizontal size={18} /></span>
+          <div>
+            <h2>Production defaults</h2>
+            <p>Output shape and technical defaults for generation and rendering.</p>
+          </div>
+        </div>
+        <div className="settings-grid">
+          <Field label="Aspect ratio">
+            <select
+              value={show.config.canvas.aspectRatio}
+              onChange={(event) => {
+                const ratio = event.target.value as ShowProject["config"]["canvas"]["aspectRatio"];
+                const dimensions = ({
+                  "16:9": [1920, 1080],
+                  "9:16": [1080, 1920],
+                  "1:1": [1080, 1080],
+                  "4:3": [1440, 1080],
+                } as const)[ratio];
+                updateConfig((config) => {
+                  config.canvas.aspectRatio = ratio;
+                  config.canvas.width = dimensions?.[0] ?? 1920;
+                  config.canvas.height = dimensions?.[1] ?? 1080;
+                }, "Change aspect ratio");
+              }}
+            >
+              <option value="16:9">16:9 · Landscape</option>
+              <option value="9:16">9:16 · Portrait</option>
+              <option value="1:1">1:1 · Square</option>
+              <option value="4:3">4:3 · Classic</option>
+            </select>
+          </Field>
+          <Field label="Resolution">
+            <select
+              value={`${show.config.canvas.width}x${show.config.canvas.height}`}
+              onChange={(event) => {
+                const [width = 1920, height = 1080] = event.target.value.split("x").map(Number);
+                updateConfig((config) => {
+                  config.canvas.width = width;
+                  config.canvas.height = height;
+                }, "Change resolution");
+              }}
+            >
+              <option value="1280x720">1280 × 720 · HD</option>
+              <option value="1920x1080">1920 × 1080 · Full HD</option>
+              <option value="3840x2160">3840 × 2160 · 4K</option>
+              <option value="1080x1920">1080 × 1920 · Portrait</option>
+              <option value="1080x1080">1080 × 1080 · Square</option>
+              <option value="1440x1080">1440 × 1080 · 4:3</option>
+            </select>
+          </Field>
+          <Field label="Frame rate">
+            <select
+              value={show.config.canvas.frameRate}
+              onChange={(event) =>
+                updateConfig(
+                  (config) => void (config.canvas.frameRate = Number(event.target.value) as 24 | 25 | 30 | 60),
+                  "Change frame rate",
+                )
+              }
+            >
+              <option value="24">24 fps · Cinematic</option>
+              <option value="25">25 fps · PAL</option>
+              <option value="30">30 fps · Standard</option>
+              <option value="60">60 fps · High motion</option>
+            </select>
+          </Field>
+          <Field label="Audio">
+            <select
+              value={`${show.config.audio.sampleRate}-${show.config.audio.channels}`}
+              onChange={(event) => {
+                const [sampleRate, channels] = event.target.value.split("-");
+                updateConfig((config) => {
+                  config.audio.sampleRate = Number(sampleRate) as 44100 | 48000;
+                  config.audio.channels = channels as "mono" | "stereo";
+                }, "Change audio defaults");
+              }}
+            >
+              <option value="48000-stereo">48 kHz · Stereo</option>
+              <option value="48000-mono">48 kHz · Mono</option>
+              <option value="44100-stereo">44.1 kHz · Stereo</option>
+            </select>
+          </Field>
+          <Field label="Video codec">
+            <select
+              value={show.config.export.videoCodec}
+              onChange={(event) =>
+                updateConfig(
+                  (config) => void (config.export.videoCodec = event.target.value as "h264" | "h265" | "vp9"),
+                  "Change video codec",
+                )
+              }
+            >
+              <option value="h264">H.264 · Compatible</option>
+              <option value="h265">H.265 · Efficient</option>
+              <option value="vp9">VP9 · Web</option>
+            </select>
+          </Field>
+          <Field label="Container">
+            <select
+              value={show.config.export.container}
+              onChange={(event) =>
+                updateConfig(
+                  (config) => void (config.export.container = event.target.value as "mp4" | "mov" | "webm"),
+                  "Change export container",
+                )
+              }
+            >
+              <option value="mp4">MP4</option>
+              <option value="mov">MOV</option>
+              <option value="webm">WebM</option>
+            </select>
+          </Field>
+        </div>
+        <div className="info-strip">
+          <Info size={15} />
+          Provider-specific constraints will be validated when a model is selected; these are the show’s intended master settings.
+        </div>
+      </section>
+
+      <section className="panel panel--padded">
+        <div className="panel-heading">
+          <span className="panel-heading__icon"><SlidersHorizontal size={18} /></span>
+          <div>
+            <h2>Generation providers</h2>
+            <p>Show-level defaults. Credentials remain in global app settings.</p>
+          </div>
+        </div>
+        <div className="provider-grid">
+          {Object.entries(show.config.providers).map(([type, provider]) => (
+            <div className="provider-tile" key={type}>
+              <span>{type}</span><strong>{provider}</strong><Badge tone="good">Default</Badge>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}

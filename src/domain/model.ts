@@ -1,0 +1,250 @@
+export const LIBRARY_KINDS = [
+  "characters",
+  "locations",
+  "objects",
+  "music",
+  "soundEffects",
+  "scenes",
+] as const;
+
+export type LibraryKind = (typeof LIBRARY_KINDS)[number];
+export type MediaKind = "image" | "audio" | "video" | "voice";
+export type GeneratorPurpose =
+  | "character-sheet"
+  | "character-voice"
+  | "outfit-image"
+  | "location-image"
+  | "location-variation-image"
+  | "object-image"
+  | "object-variation-image"
+  | "music-audio"
+  | "music-variation-audio"
+  | "sound-effect-audio"
+  | "sound-effect-variation-audio"
+  | "scene-video"
+  | "dialogue-audio";
+
+export interface PromptValue {
+  text: string;
+  referenceIds: string[];
+}
+
+export interface GenerationSnapshot {
+  prompt: string;
+  referenceIds: string[];
+  stylePrompt: string;
+  styleReferenceIds: string[];
+  configRevision: number;
+  capturedAt: string;
+}
+
+export type CandidateStatus = "queued" | "generating" | "complete" | "failed";
+
+export interface MediaCandidate {
+  id: string;
+  mediaKind: MediaKind;
+  source: "generated" | "uploaded";
+  status: CandidateStatus;
+  label: string;
+  createdAt: string;
+  previewSeed: string;
+  blobId?: string;
+  fileName?: string;
+  mimeType?: string;
+  byteLength?: number;
+  errorMessage?: string;
+  provider?: {
+    id: string;
+    model: string;
+    generatedVoiceId?: string;
+    voiceId?: string;
+    durationSeconds?: number;
+    promotionStatus?: "saving" | "failed";
+  };
+  snapshot?: GenerationSnapshot;
+}
+
+export interface GenerationBatch {
+  id: string;
+  requestedAt: string;
+  status: "queued" | "running" | "complete" | "partial" | "failed";
+  candidates: MediaCandidate[];
+}
+
+export interface GeneratorSlot {
+  id: string;
+  purpose: GeneratorPurpose;
+  mediaKind: MediaKind;
+  selectedCandidateId?: string;
+  activeBatchId?: string;
+  batches: GenerationBatch[];
+}
+
+export interface BaseEntity {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Variant extends BaseEntity {
+  prompt: PromptValue;
+  generator: GeneratorSlot;
+  durationSeconds?: number;
+}
+
+export interface Character extends BaseEntity {
+  kind: "character";
+  notes: PromptValue;
+  characterSheet: GeneratorSlot;
+  voice: GeneratorSlot;
+  outfits: Variant[];
+}
+
+export interface Location extends BaseEntity {
+  kind: "location";
+  prompt: PromptValue;
+  generator: GeneratorSlot;
+  variations: Variant[];
+}
+
+export interface ObjectAsset extends BaseEntity {
+  kind: "object";
+  prompt: PromptValue;
+  generator: GeneratorSlot;
+  variations: Variant[];
+}
+
+export interface AudioAsset extends BaseEntity {
+  kind: "music" | "soundEffect";
+  prompt: PromptValue;
+  durationSeconds: number;
+  generator: GeneratorSlot;
+  variations: Variant[];
+}
+
+export interface DialogueLine extends BaseEntity {
+  kind: "dialogueLine";
+  characterId?: string;
+  spokenText: PromptValue;
+  directorNotes: PromptValue;
+  generator: GeneratorSlot;
+}
+
+export interface Scene extends BaseEntity {
+  kind: "scene";
+  prompt: PromptValue;
+  durationSeconds: number;
+  generator: GeneratorSlot;
+  dialogueLines: DialogueLine[];
+}
+
+export interface ResourceLibrary {
+  characters: Character[];
+  locations: Location[];
+  objects: ObjectAsset[];
+  music: AudioAsset[];
+  soundEffects: AudioAsset[];
+  scenes: Scene[];
+}
+
+export type LibraryEntity =
+  | Character
+  | Location
+  | ObjectAsset
+  | AudioAsset
+  | Scene;
+
+export interface TimelineItem {
+  id: string;
+  source: "episode" | "common";
+  sceneId: string;
+  createdAt: string;
+}
+
+export interface Episode extends BaseEntity {
+  library: ResourceLibrary;
+  timeline: TimelineItem[];
+}
+
+export interface StyleReference {
+  id: string;
+  name: string;
+  createdAt: string;
+  blobId?: string;
+  mimeType?: string;
+  byteLength?: number;
+  previewSeed: string;
+}
+
+export interface ShowConfig {
+  revision: number;
+  stylePrompt: PromptValue;
+  styleReferences: StyleReference[];
+  canvas: {
+    width: number;
+    height: number;
+    aspectRatio: "16:9" | "9:16" | "1:1" | "4:3";
+    frameRate: 24 | 25 | 30 | 60;
+  };
+  audio: {
+    sampleRate: 44100 | 48000;
+    channels: "mono" | "stereo";
+  };
+  export: {
+    container: "mp4" | "mov" | "webm";
+    videoCodec: "h264" | "h265" | "vp9";
+    audioCodec: "aac" | "opus";
+  };
+  providers: {
+    image: string;
+    voice: string;
+    video: string;
+  };
+}
+
+export interface ShowProject extends BaseEntity {
+  config: ShowConfig;
+  common: ResourceLibrary;
+  episodes: Episode[];
+}
+
+export interface AppDocument {
+  schemaVersion: 1;
+  shows: ShowProject[];
+}
+
+export interface HistoryEntry {
+  document: AppDocument;
+  label: string;
+  timestamp: number;
+  coalesceKey?: string;
+}
+
+export interface WorkspaceHistory {
+  past: HistoryEntry[];
+  present: AppDocument;
+  future: HistoryEntry[];
+}
+
+export type ScopeRef =
+  | { type: "common" }
+  | { type: "episode"; episodeId: string };
+
+export type NavigationTarget =
+  | { screen: "library" }
+  | { screen: "config"; showId: string }
+  | { screen: "common"; showId: string; kind: LibraryKind; entityId?: string }
+  | { screen: "episodes"; showId: string; episodeId?: string; section?: "timeline" | LibraryKind; entityId?: string };
+
+export interface ReferenceOption {
+  id: string;
+  stableTargetId: string;
+  label: string;
+  detail: string;
+  path: string[];
+  mediaKind: MediaKind | "text";
+  available: boolean;
+  scope: "common" | "episode";
+  episodeId?: string;
+}

@@ -1,0 +1,184 @@
+import type { GeneratorPurpose } from "../domain/model";
+
+export interface ProviderConnectionStatus {
+  available: boolean;
+  label: string;
+  detail: string;
+  model: string;
+}
+
+export interface ProviderStatus {
+  bridge: "ready" | "unavailable";
+  credentialSource: string;
+  providers: {
+    openai: ProviderConnectionStatus;
+    elevenlabs: ProviderConnectionStatus;
+    seedance: ProviderConnectionStatus;
+  };
+}
+
+export interface GenerationReferencePayload {
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  role: "style" | "identity";
+}
+
+export interface ProviderGenerationRequest {
+  purpose: GeneratorPurpose;
+  prompt: string;
+  stylePrompt?: string;
+  referenceText?: string[];
+  references?: GenerationReferencePayload[];
+  optionCount: number;
+  canvas: { width: number; height: number };
+  durationSeconds?: number;
+  voiceId?: string;
+  speechText?: string;
+  direction?: string;
+}
+
+export interface ProviderGenerationOption {
+  dataBase64?: string;
+  mimeType?: string;
+  provider: string;
+  model: string;
+  generatedVoiceId?: string;
+  durationSeconds?: number;
+  error?: string;
+}
+
+const unavailableStatus: ProviderStatus = {
+  bridge: "unavailable",
+  credentialSource: "Local provider bridge unavailable",
+  providers: {
+    openai: {
+      available: false,
+      label: "OpenAI",
+      detail: "Images and visual development",
+      model: "Unavailable",
+    },
+    elevenlabs: {
+      available: false,
+      label: "ElevenLabs",
+      detail: "Voice design, dialog, music, and sound",
+      model: "Unavailable",
+    },
+    seedance: {
+      available: false,
+      label: "Seedance",
+      detail: "Scene video generation",
+      model: "Not configured",
+    },
+  },
+};
+
+async function responseJson<T>(response: Response): Promise<T> {
+  const body = (await response.json().catch(() => ({}))) as { error?: unknown } & T;
+  if (!response.ok) {
+    throw new Error(
+      typeof body.error === "string" ? body.error : `Provider request failed (${response.status}).`,
+    );
+  }
+  return body;
+}
+
+function providerMutationHeaders() {
+  const token = document
+    .querySelector<HTMLMetaElement>('meta[name="show-maker-provider-token"]')
+    ?.content;
+  if (!token) throw new Error("The local provider bridge is not available in this build.");
+  return {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "X-Show-Maker-Provider-Token": token,
+  };
+}
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  timeoutMs = 180_000,
+) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new Error("The provider timed out. Generate again to retry.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export async function fetchProviderStatus(signal?: AbortSignal): Promise<ProviderStatus> {
+  try {
+    const response = await fetch("/api/providers/status", {
+      signal,
+      headers: { Accept: "application/json" },
+    });
+    const status = await responseJson<ProviderStatus>(response);
+    const verification = await fetch("/api/providers/verify", {
+      method: "POST",
+      signal,
+      headers: providerMutationHeaders(),
+      body: "{}",
+    });
+    await responseJson<{ authorized: true }>(verification);
+    return status;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    return unavailableStatus;
+  }
+}
+
+export async function requestProviderGeneration(
+  request: ProviderGenerationRequest,
+): Promise<ProviderGenerationOption[]> {
+  const response = await fetchWithTimeout("/api/providers/generate", {
+    method: "POST",
+    headers: providerMutationHeaders(),
+    body: JSON.stringify(request),
+  });
+  return (await responseJson<{ options: ProviderGenerationOption[] }>(response)).options;
+}
+
+export async function promoteDesignedVoice(request: {
+  name: string;
+  description: string;
+  generatedVoiceId: string;
+  playedNotSelectedVoiceIds: string[];
+}): Promise<string> {
+  const response = await fetchWithTimeout("/api/providers/voices/promote", {
+    method: "POST",
+    headers: providerMutationHeaders(),
+    body: JSON.stringify(request),
+  });
+  return (await responseJson<{ voiceId: string }>(response)).voiceId;
+}
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read reference media."));
+    reader.onload = () => {
+      const result = String(reader.result ?? "");
+      const separator = result.indexOf(",");
+      if (separator < 0) reject(new Error("Could not encode reference media."));
+      else resolve(result.slice(separator + 1));
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function base64ToBlob(dataBase64: string, mimeType: string): Blob {
+  const binary = atob(dataBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
