@@ -165,7 +165,7 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
       ...base,
       kind: "character",
       name: `Character ${index}`,
-      notes: emptyPrompt("Appearance:\n\nPersonality:\n\nBackstory:\n\nVoice:"),
+      notes: emptyPrompt(),
       characterSheet: createGeneratorSlot("character-sheet", "image"),
       voice: createGeneratorSlot("character-voice", "voice"),
       outfits: [],

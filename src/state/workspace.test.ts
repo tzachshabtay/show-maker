@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createShow } from "../domain/factories";
+import { createEntity, createEpisode, createShow } from "../domain/factories";
 import type {
   AppDocument,
   ShowConfig,
@@ -67,5 +67,56 @@ describe("workspace schema migration", () => {
     expect(
       migrateWorkspaceHistory(history).present.shows[0]?.config.language.voicePreviewText,
     ).toBe("עדיין בעריכה");
+  });
+
+  it("removes untouched character-note templates across Common, episodes, undo, and redo", () => {
+    const makeDocument = (suffix: string) => {
+      const show = createShow(`Show ${suffix}`);
+      const commonCharacter = createEntity("characters", 1);
+      const episodeCharacter = createEntity("characters", 1);
+      if (commonCharacter.kind !== "character" || episodeCharacter.kind !== "character") {
+        throw new Error("Expected character fixtures");
+      }
+      commonCharacter.notes.text = "Appearance:\n\nPersonality:\n\nBackstory:\n\nVoice:";
+      episodeCharacter.notes.text = "Appearance:\r\n\r\nPersonality:\r\n\r\nBackstory:\r\n\r\nVoice:";
+      show.common.characters.push(commonCharacter);
+      const episode = createEpisode("Pilot", 1);
+      episode.library.characters.push(episodeCharacter);
+      show.episodes.push(episode);
+      return { schemaVersion: 2 as const, shows: [show] };
+    };
+    const history: WorkspaceHistory = {
+      past: [{ document: makeDocument("past"), label: "Past", timestamp: 1 }],
+      present: makeDocument("present"),
+      future: [{ document: makeDocument("future"), label: "Future", timestamp: 2 }],
+    };
+
+    const migrated = migrateWorkspaceHistory(history);
+    for (const document of [
+      migrated.past[0]?.document,
+      migrated.present,
+      migrated.future[0]?.document,
+    ]) {
+      expect(document?.shows[0]?.common.characters[0]?.notes.text).toBe("");
+      expect(document?.shows[0]?.episodes[0]?.library.characters[0]?.notes.text).toBe("");
+    }
+  });
+
+  it("does not rewrite authored character notes that use those headings", () => {
+    const show = createShow("Authored notes");
+    const character = createEntity("characters", 1);
+    if (character.kind !== "character") throw new Error("Expected character fixture");
+    const authored = "Appearance: Tall\nPersonality: Patient\nBackstory: Unknown\nVoice: Quiet";
+    character.notes.text = authored;
+    show.common.characters.push(character);
+    const history: WorkspaceHistory = {
+      past: [],
+      present: { schemaVersion: 2, shows: [show] },
+      future: [],
+    };
+
+    expect(
+      migrateWorkspaceHistory(history).present.shows[0]?.common.characters[0]?.notes.text,
+    ).toBe(authored);
   });
 });

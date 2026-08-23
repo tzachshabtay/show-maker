@@ -144,7 +144,7 @@ export function LibraryPage({
           </div>
           <Button variant="primary" size="icon" aria-label={`Add ${meta.singular}`} onClick={addEntity}><Plus size={17} /></Button>
         </div>
-        <div className="collection-search"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${meta.label.toLowerCase()}…`} /></div>
+        <div className="collection-search"><Search size={15} /><input dir="auto" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Search ${meta.label.toLowerCase()}…`} /></div>
         <div className="collection-list">
           {filtered.map((item, index) => (
             <button

@@ -222,6 +222,18 @@ select {
   padding: 0 12px;
 }
 
+.text-input,
+.text-area,
+.collection-search input {
+  text-align: start;
+}
+
+.text-input:dir(rtl),
+.text-area:dir(rtl),
+.collection-search input:dir(rtl) {
+  text-align: right;
+}
+
 .text-area {
   display: block;
   min-height: 100px;

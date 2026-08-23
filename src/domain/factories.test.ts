@@ -28,6 +28,7 @@ describe("domain factories", () => {
     expect(character.characterSheet.id).not.toBe(character.voice.id);
     expect(character.characterSheet.mediaKind).toBe("image");
     expect(character.voice.mediaKind).toBe("voice");
+    expect(character.notes).toEqual({ text: "", referenceIds: [] });
   });
 
   it("keeps episode resources separate from the Common library", () => {

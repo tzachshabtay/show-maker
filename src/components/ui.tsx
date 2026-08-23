@@ -26,8 +26,12 @@ export function IconButton({
   return <Button size="icon" variant="ghost" aria-label={label} title={label} {...props} />;
 }
 
-export function TextInput({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={`text-input ${className}`} {...props} />;
+export function TextInput({
+  className = "",
+  dir = "auto",
+  ...props
+}: InputHTMLAttributes<HTMLInputElement>) {
+  return <input className={`text-input ${className}`} dir={dir} {...props} />;
 }
 
 export function Field({
@@ -163,4 +167,3 @@ export function EmptyState({
     </div>
   );
 }
-

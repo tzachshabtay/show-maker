@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { produce, type Draft } from "immer";
+import { removeLegacyCharacterNoteHeadings } from "../domain/characterNotes";
 import type { AppDocument, ShowProject, WorkspaceHistory } from "../domain/model";
 import { createEmptyDocument, createShowLanguage } from "../domain/factories";
 import { forEachGeneratorSlot } from "../domain/queries";
@@ -113,6 +114,16 @@ export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHis
         const code = language?.code === "he" ? "he" : "en";
         if (!language || typeof language.voicePreviewText !== "string") {
           show.config.language = createShowLanguage(code);
+        }
+        for (const library of [
+          show.common,
+          ...show.episodes.map((episode) => episode.library),
+        ]) {
+          for (const character of library.characters) {
+            character.notes.text = removeLegacyCharacterNoteHeadings(
+              character.notes.text,
+            );
+          }
         }
       }
     });
