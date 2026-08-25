@@ -7,11 +7,12 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import type { GeneratorSlot, PromptValue, ReferenceOption } from "../domain/model";
 import { useProviderStatus } from "../state/providers";
 import { MediaPreview } from "./MediaPreview";
 import { Badge, Button } from "./ui";
+import { useGeneratorBatchView } from "./useGeneratorBatchView";
 
 const accepts = {
   image: "image/*",
@@ -20,18 +21,7 @@ const accepts = {
   video: "video/*",
 } as const;
 
-export function GeneratorCard({
-  title,
-  description,
-  provider,
-  slot,
-  prompt,
-  referenceOptions,
-  onGenerate,
-  onSelect,
-  onUpload,
-  disabledReason,
-}: {
+interface GeneratorCardProps {
   title: string;
   description: string;
   provider: string;
@@ -42,13 +32,27 @@ export function GeneratorCard({
   onSelect: (candidateId: string) => void;
   onUpload: (file: File) => void;
   disabledReason?: string;
-}) {
+}
+
+export function GeneratorCard(props: GeneratorCardProps) {
+  return <GeneratorCardContent key={props.slot.id} {...props} />;
+}
+
+function GeneratorCardContent({
+  title,
+  description,
+  provider,
+  slot,
+  prompt,
+  referenceOptions,
+  onGenerate,
+  onSelect,
+  onUpload,
+  disabledReason,
+}: GeneratorCardProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { status: providerStatus, loading: providersLoading } = useProviderStatus();
-  const [viewBatchId, setViewBatchId] = useState(slot.activeBatchId ?? slot.batches.at(-1)?.id);
-  useEffect(() => {
-    setViewBatchId(slot.activeBatchId ?? slot.batches.at(-1)?.id);
-  }, [slot.activeBatchId, slot.batches.length]);
+  const [viewBatchId, setViewBatchId] = useGeneratorBatchView(slot);
 
   const batch = slot.batches.find((candidate) => candidate.id === viewBatchId) ?? slot.batches.at(-1);
   const running = slot.batches.some((candidate) => candidate.status === "running" || candidate.status === "queued");

@@ -163,6 +163,16 @@ export function findGeneratorSlot(show: ShowProject, slotId: string): GeneratorS
   return found;
 }
 
+export function selectedOrLatestBatchId(slot: GeneratorSlot): string | undefined {
+  if (slot.selectedCandidateId) {
+    const selectedBatch = slot.batches.find((batch) =>
+      batch.candidates.some((candidate) => candidate.id === slot.selectedCandidateId),
+    );
+    if (selectedBatch) return selectedBatch.id;
+  }
+  return slot.batches.at(-1)?.id;
+}
+
 export function forEachGeneratorSlot(
   show: ShowProject,
   visit: (slot: GeneratorSlot) => void,
