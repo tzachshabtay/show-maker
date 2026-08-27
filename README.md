@@ -24,7 +24,7 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - Real ElevenLabs voice design previews, save-on-selection voice identities, dialog speech, music, and sound effects
 - Provider readiness surfaced in the landing page, Settings, and every generator card
 
-Seedance video generation is the remaining provider stub. Scene uploads, timeline preview validation, and render-readiness flows remain usable while its adapter is added.
+Seedance 2.5 scene generation is connected through Seedance2AI. Each request creates three independently directed options, polls their tasks, downloads completed clips immediately, and stores them in the app's local media library.
 
 ## Run the browser preview
 
@@ -55,10 +55,12 @@ with optional `OPENAI_IMAGE_MODEL`, `OPENAI_CONCEPT_MODEL`, and
 `ELEVENLABS_OUTPUT_FORMAT` overrides. The character casting planner defaults to
 `gpt-5.4-mini`. The `.env` file is ignored by Git; no key is exposed through a
 `VITE_*` variable, sent to browser JavaScript, or written into project history.
-Seedance key detection is wired into provider settings, while the scene-video
-generation adapter remains the outstanding provider stub. Show Maker's local
-variable name is `SEEDANCE_API_KEY`; the eventual adapter will also need to be
-matched to the service that issued that key.
+Show Maker's local Seedance2AI variable name is `SEEDANCE_API_KEY`. The adapter
+uses Seedance 2.5 and supports 4–30 second text-to-video scenes at the closest
+supported aspect ratio and resolution. Seedance2AI requires public HTTPS URLs
+for media references; local reference-media staging is not yet configured, so
+scene `@` references currently contribute their saved project descriptions and
+continuity notes rather than uploading the underlying local files.
 
 OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by three billable image requests; other image generators request three image options directly. ElevenLabs Voice Design produces three auditionable previews; a preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**.
 

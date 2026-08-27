@@ -36,6 +36,7 @@ export interface ProviderGenerationRequest {
   referenceText?: string[];
   references?: GenerationReferencePayload[];
   optionCount: number;
+  optionIndex?: number;
   canvas: { width: number; height: number };
   durationSeconds?: number;
   voiceId?: string;
@@ -155,7 +156,7 @@ export async function requestProviderGeneration(
     method: "POST",
     headers: providerMutationHeaders(),
     body: JSON.stringify(request),
-  });
+  }, request.purpose === "scene-video" ? 35 * 60_000 : 180_000);
   return (await responseJson<{ options: ProviderGenerationOption[] }>(response)).options;
 }
 

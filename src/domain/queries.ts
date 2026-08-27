@@ -3,6 +3,7 @@ import type {
   GeneratorSlot,
   LibraryEntity,
   LibraryKind,
+  PromptValue,
   ResourceLibrary,
   ShowProject,
 } from "./model";
@@ -119,28 +120,35 @@ export function findGenerationContext(
   return undefined;
 }
 
-export function resolveTextReference(show: ShowProject, referenceId: string): string | undefined {
+export function resolvePromptReference(
+  show: ShowProject,
+  referenceId: string,
+): PromptValue | undefined {
   const id = referenceId.startsWith("text:") ? referenceId.slice(5) : referenceId;
   for (const library of allLibraries(show)) {
     for (const character of library.characters) {
-      if (character.id === id) return character.notes.text;
+      if (character.id === id) return character.notes;
     }
     for (const location of library.locations) {
-      if (location.id === id) return location.prompt.text;
+      if (location.id === id) return location.prompt;
     }
     for (const object of library.objects) {
-      if (object.id === id) return object.prompt.text;
+      if (object.id === id) return object.prompt;
     }
     for (const audio of [...library.music, ...library.soundEffects]) {
-      if (audio.id === id) return audio.prompt.text;
+      if (audio.id === id) return audio.prompt;
     }
     for (const scene of library.scenes) {
-      if (scene.id === id) return scene.prompt.text;
+      if (scene.id === id) return scene.prompt;
       const line = scene.dialogueLines.find((candidate) => candidate.id === id);
-      if (line) return line.spokenText.text;
+      if (line) return line.spokenText;
     }
   }
   return undefined;
+}
+
+export function resolveTextReference(show: ShowProject, referenceId: string): string | undefined {
+  return resolvePromptReference(show, referenceId)?.text;
 }
 
 export function libraryForKind(library: ResourceLibrary, kind: LibraryKind): LibraryEntity[] {

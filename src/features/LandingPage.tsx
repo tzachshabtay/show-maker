@@ -83,7 +83,7 @@ export function LandingPage({
             <Sparkles size={13} />
             {providersLoading
               ? "Checking providers…"
-              : `${[status?.providers.openai, status?.providers.elevenlabs].filter((provider) => provider?.available).length} AI providers ready`}
+              : `${[status?.providers.openai, status?.providers.elevenlabs, status?.providers.seedance].filter((provider) => provider?.available).length} AI providers ready`}
           </span>
           <Button variant="ghost" onClick={onOpenSettings}><Settings size={16} /> Settings</Button>
         </div>

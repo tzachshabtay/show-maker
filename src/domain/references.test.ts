@@ -6,7 +6,11 @@ import {
   createShow,
 } from "./factories";
 import type { Character, MediaCandidate, Scene } from "./model";
-import { getReferenceOptions, imageReferenceRole } from "./references";
+import {
+  getReferenceOptions,
+  imageReferenceRole,
+  stripAttachedReferenceTokens,
+} from "./references";
 
 function selectMockCandidate(character: Character) {
   const option: MediaCandidate = {
@@ -91,6 +95,29 @@ describe("reference explorer projection", () => {
 
     expect(before?.id).toBe(after?.id);
     expect(after?.label).toContain("Renamed Lead");
+  });
+
+  it("removes only attached inline reference labels from provider text", () => {
+    const show = createShow("Test Show");
+    const character = createEntity("characters", 1) as Character;
+    character.name = "Captain (A)";
+    selectMockCandidate(character);
+    show.common.characters.push(character);
+    const options = getReferenceOptions(show, { type: "common" }, "video");
+    const sheet = options.find(
+      (option) => option.stableTargetId === character.characterSheet.id,
+    );
+    expect(sheet).toBeDefined();
+
+    const result = stripAttachedReferenceTokens(
+      {
+        text: `@${sheet?.label} crosses the bridge. Keep @unattached and test@example.com.`,
+        referenceIds: [sheet?.id ?? ""],
+      },
+      options,
+    );
+
+    expect(result).toBe("crosses the bridge. Keep @unattached and test@example.com.");
   });
 });
 

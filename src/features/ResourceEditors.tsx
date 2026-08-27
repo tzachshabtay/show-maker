@@ -649,6 +649,7 @@ export function SceneEditor({
           value={entity.prompt}
           options={referenceOptions}
           rows={8}
+          hint="Type @ to add continuity context. Until public media staging is configured, Seedance receives saved descriptions—not the underlying local image, audio, or video file."
           placeholder="Describe characters, location, blocking, action, camera, lighting, pace, and sound context. Use @ to ground the scene…"
           onChange={(value) =>
             update(
@@ -664,12 +665,12 @@ export function SceneEditor({
         <Field label="Duration" hint="Seconds" className="duration-field">
           <div className="duration-input"><Clock3 size={15} /><TextInput
             type="number"
-            min={1}
-            max={120}
+            min={4}
+            max={30}
             value={entity.durationSeconds}
             onChange={(event) =>
               update(
-                (draft) => void (draft.durationSeconds = Math.max(1, Number(event.target.value))),
+                (draft) => void (draft.durationSeconds = Math.min(30, Math.max(4, Math.round(Number(event.target.value))))),
                 "Change scene duration",
                 `scene:${entity.id}:duration`,
               )
@@ -679,12 +680,12 @@ export function SceneEditor({
       </div>
       <GeneratorCard
         title="Scene video"
-        description={`Generate three ${entity.durationSeconds}-second video options.`}
+        description={`Generate three ${entity.durationSeconds}-second video options.${Math.min(show.config.canvas.width, show.config.canvas.height) >= 1400 ? " Seedance uses its 2K tier for this QHD/4K show canvas." : ""}`}
         provider={show.config.providers.video}
         slot={entity.generator}
         prompt={entity.prompt}
         referenceOptions={referenceOptions}
-        onGenerate={() => generate(entity.generator.id, entity.prompt)}
+        onGenerate={() => generate(entity.generator.id, entity.prompt, referenceOptions)}
         onSelect={(candidateId) => select(entity.generator.id, candidateId)}
         onUpload={(file) => void upload(entity.generator.id, file)}
       />

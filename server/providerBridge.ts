@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { BlockList, isIP } from "node:net";
 import path from "node:path";
 import type { Plugin } from "vite";
 
@@ -8,6 +10,11 @@ const SHOW_MAKER_ENV = path.resolve(process.cwd(), ".env");
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 const MAX_REFERENCE_BYTES = 12 * 1024 * 1024;
 const MAX_REFERENCES = 16;
+const SEEDANCE_API_BASE = "https://www.seedance2ai.io/api/v1";
+const SEEDANCE_MODEL = "seedance25";
+const SEEDANCE_POLL_INTERVAL_MS = 10_000;
+const SEEDANCE_POLL_TIMEOUT_MS = 20 * 60 * 1000;
+const MAX_SEEDANCE_VIDEO_BYTES = 128 * 1024 * 1024;
 
 type GeneratorPurpose =
   | "character-sheet"
@@ -38,6 +45,7 @@ export interface GenerationRequest {
   referenceText?: string[];
   references?: ProviderReference[];
   optionCount?: number;
+  optionIndex?: number;
   canvas?: { width: number; height: number };
   durationSeconds?: number;
   voiceId?: string;
@@ -74,7 +82,7 @@ interface CharacterConcept {
 interface GeneratedOption {
   dataBase64?: string;
   mimeType?: string;
-  provider: "openai" | "elevenlabs";
+  provider: "openai" | "elevenlabs" | "seedance";
   model: string;
   generatedVoiceId?: string;
   durationSeconds?: number;
@@ -162,13 +170,13 @@ export function providerStatus(environment: ProviderEnvironment) {
         model: "Eleven v3 / Music / SFX",
       },
       seedance: {
-        available: false,
+        available: Boolean(environment.seedanceApiKey),
         credentialDetected: Boolean(environment.seedanceApiKey),
-        label: "Seedance",
+        label: "Seedance2AI",
         detail: environment.seedanceApiKey
-          ? "API key detected; scene-video adapter pending"
-          : "Scene video generation",
-        model: environment.seedanceApiKey ? "Key detected" : "Not configured",
+          ? "Seedance 2.5 scene video generation"
+          : "Scene video generation via Seedance2AI",
+        model: environment.seedanceApiKey ? "Seedance 2.5" : "Not configured",
       },
     },
   };
@@ -242,6 +250,14 @@ function normalizeOptionCount(value?: number) {
   return value;
 }
 
+function normalizeOptionIndex(value?: number) {
+  if (value === undefined) return 0;
+  if (!Number.isInteger(value) || value < 0 || value > 2) {
+    throw new HttpError("optionIndex must be between 0 and 2.");
+  }
+  return value;
+}
+
 function requirePrompt(value: string, minimum = 1) {
   const prompt = value.trim();
   if (prompt.length < minimum) {
@@ -293,6 +309,136 @@ function imageSize(canvas?: GenerationRequest["canvas"]) {
   if (ratio > 1.18) return "1536x1024";
   if (ratio < 0.85) return "1024x1536";
   return "1024x1024";
+}
+
+type SeedanceAspectRatio = "1:1" | "21:9" | "4:3" | "3:4" | "16:9" | "9:16";
+type SeedanceResolution = "720p" | "1080p" | "1080p-plus";
+
+export interface SeedanceVideoPayload {
+  mode: "text-to-video";
+  channel: "standard";
+  prompt: string;
+  aspect_ratio: SeedanceAspectRatio;
+  duration: string;
+  resolution: SeedanceResolution;
+  generate_audio: true;
+}
+
+interface SeedanceTask {
+  id?: string;
+  status?: "processing" | "completed" | "failed" | string;
+  model?: string;
+  output?: {
+    video_url?: string;
+    last_frame_url?: string;
+    seed?: number | null;
+  } | null;
+  error?: { code?: string; message?: string } | string | null;
+}
+
+const seedanceAspectRatios: Array<{ value: SeedanceAspectRatio; ratio: number }> = [
+  { value: "1:1", ratio: 1 },
+  { value: "21:9", ratio: 21 / 9 },
+  { value: "4:3", ratio: 4 / 3 },
+  { value: "3:4", ratio: 3 / 4 },
+  { value: "16:9", ratio: 16 / 9 },
+  { value: "9:16", ratio: 9 / 16 },
+];
+
+export function seedanceAspectRatio(
+  canvas?: GenerationRequest["canvas"],
+): SeedanceAspectRatio {
+  if (
+    !canvas ||
+    !Number.isFinite(canvas.width) ||
+    !Number.isFinite(canvas.height) ||
+    canvas.width <= 0 ||
+    canvas.height <= 0
+  ) {
+    return "16:9";
+  }
+  const ratio = canvas.width / canvas.height;
+  return seedanceAspectRatios.reduce((closest, candidate) =>
+    Math.abs(Math.log(ratio / candidate.ratio)) <
+    Math.abs(Math.log(ratio / closest.ratio))
+      ? candidate
+      : closest,
+  ).value;
+}
+
+export function seedanceResolution(
+  canvas?: GenerationRequest["canvas"],
+): SeedanceResolution {
+  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return "720p";
+  const shortEdge = Math.min(canvas.width, canvas.height);
+  if (shortEdge >= 1_400) return "1080p-plus";
+  if (shortEdge >= 1_000) return "1080p";
+  return "720p";
+}
+
+function seedanceDuration(durationSeconds?: number) {
+  const duration = durationSeconds ?? 5;
+  if (!Number.isInteger(duration) || duration < 4 || duration > 30) {
+    throw new HttpError(
+      "Seedance 2.5 supports whole-second scene durations from 4 to 30 seconds.",
+    );
+  }
+  return String(duration);
+}
+
+const sceneExplorationBriefs = [
+  "Grounded coverage: favor clear geography, motivated camera movement, and restrained production-ready staging.",
+  "Dynamic coverage: use a visibly different camera path, blocking pattern, and visual rhythm wherever the brief leaves those choices open.",
+  "Bold coverage: pursue the most cinematic credible staging allowed by the brief, with a distinct composition and progression of action.",
+] as const;
+
+export function composeSeedancePrompt(
+  request: GenerationRequest,
+  optionIndex: number,
+) {
+  const style = request.stylePrompt?.trim();
+  const references = request.referenceText?.filter((value) => value.trim());
+  const language = request.languageCode === "he" ? "Hebrew (Israel)" : "English";
+  const prompt = [
+    "Create one continuous, polished television scene clip.",
+    `Scene and director brief:\n${requirePrompt(request.prompt, 3)}`,
+    style ? `Shared show style:\n${style}` : undefined,
+    references?.length
+      ? `Project references and continuity notes:\n${references.join("\n\n")}`
+      : undefined,
+    `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
+    `Generation option ${optionIndex + 1} of 3:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
+    "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
+    "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  if (prompt.includes("@")) {
+    throw new HttpError(
+      "Seedance scene prompts cannot contain unresolved @ references. Remove or reattach the highlighted reference and try again.",
+    );
+  }
+  if (prompt.length > 10_000) {
+    throw new HttpError(
+      "The scene prompt and its references exceed Seedance 2.5's 10,000-character limit.",
+    );
+  }
+  return prompt;
+}
+
+export function buildSeedanceVideoPayload(
+  request: GenerationRequest,
+  optionIndex: number,
+): SeedanceVideoPayload {
+  return {
+    mode: "text-to-video",
+    channel: "standard",
+    prompt: composeSeedancePrompt(request, optionIndex),
+    aspect_ratio: seedanceAspectRatio(request.canvas),
+    duration: seedanceDuration(request.durationSeconds),
+    resolution: seedanceResolution(request.canvas),
+    generate_audio: true,
+  };
 }
 
 const visualDirections: Partial<Record<GeneratorPurpose, string>> = {
@@ -1131,6 +1277,351 @@ async function generateElevenLabsAudioOption(
   return isMusic ? withMusicLimit(execute) : execute();
 }
 
+function combinedTimeoutSignal(timeoutMs: number, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+function wait(milliseconds: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("The request was aborted.", "AbortError"));
+      return;
+    }
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, milliseconds);
+    const onAbort = () => {
+      clearTimeout(timeout);
+      reject(signal?.reason ?? new DOMException("The request was aborted.", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function retryDelay(response: Response, attempt: number) {
+  const retryAfterHeader = response.headers.get("retry-after")?.trim();
+  if (retryAfterHeader) {
+    const retryAfter = Number(retryAfterHeader);
+    if (Number.isFinite(retryAfter) && retryAfter >= 0) {
+      return Math.min(30_000, retryAfter * 1000);
+    }
+  }
+  return Math.min(10_000, 2_000 * 2 ** attempt);
+}
+
+async function fetchSeedance(
+  input: string | URL,
+  init: RequestInit,
+  attempts = 3,
+  signal?: AbortSignal,
+) {
+  let response: Response | undefined;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    response = await fetch(input, {
+      ...init,
+      signal: combinedTimeoutSignal(60_000, signal),
+    });
+    const retryable = response.status === 429 || response.status === 503;
+    if (!retryable || attempt === attempts - 1) return response;
+    const delay = retryDelay(response, attempt);
+    await response.arrayBuffer().catch(() => undefined);
+    await wait(delay, signal);
+  }
+  if (!response) throw new HttpError("Seedance2AI did not return a response.", 502);
+  return response;
+}
+
+function seedanceTaskError(task: SeedanceTask) {
+  if (typeof task.error === "string" && task.error.trim()) return task.error;
+  if (task.error && typeof task.error === "object") {
+    if (task.error.message?.trim()) return task.error.message;
+    if (task.error.code?.trim()) return task.error.code;
+  }
+  return "Seedance 2.5 could not generate this scene.";
+}
+
+async function pollSeedanceTask(
+  apiKey: string,
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<SeedanceTask> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < SEEDANCE_POLL_TIMEOUT_MS) {
+    const response = await fetchSeedance(
+      `${SEEDANCE_API_BASE}/tasks/${encodeURIComponent(taskId)}`,
+      {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+      },
+      3,
+      signal,
+    );
+    await assertUpstream(response, "Seedance2AI");
+    const task = (await response.json()) as SeedanceTask;
+    if (task.status === "completed") {
+      if (!task.output?.video_url) {
+        throw new HttpError("Seedance 2.5 completed without a video URL.", 502);
+      }
+      return task;
+    }
+    if (task.status === "failed") {
+      throw new HttpError(seedanceTaskError(task), 502);
+    }
+    if (task.status !== "processing") {
+      throw new HttpError("Seedance2AI returned an unknown task status.", 502);
+    }
+    await wait(SEEDANCE_POLL_INTERVAL_MS, signal);
+  }
+  throw new HttpError(
+    "Seedance 2.5 is still processing after 20 minutes. Generate again to retry.",
+    504,
+  );
+}
+
+const blockedDownloadNetworks = new BlockList();
+blockedDownloadNetworks.addSubnet("0.0.0.0", 8, "ipv4");
+blockedDownloadNetworks.addSubnet("10.0.0.0", 8, "ipv4");
+blockedDownloadNetworks.addSubnet("100.64.0.0", 10, "ipv4");
+blockedDownloadNetworks.addSubnet("127.0.0.0", 8, "ipv4");
+blockedDownloadNetworks.addSubnet("169.254.0.0", 16, "ipv4");
+blockedDownloadNetworks.addSubnet("172.16.0.0", 12, "ipv4");
+blockedDownloadNetworks.addSubnet("192.0.0.0", 24, "ipv4");
+blockedDownloadNetworks.addSubnet("192.0.2.0", 24, "ipv4");
+blockedDownloadNetworks.addSubnet("192.168.0.0", 16, "ipv4");
+blockedDownloadNetworks.addSubnet("198.18.0.0", 15, "ipv4");
+blockedDownloadNetworks.addSubnet("198.51.100.0", 24, "ipv4");
+blockedDownloadNetworks.addSubnet("203.0.113.0", 24, "ipv4");
+blockedDownloadNetworks.addSubnet("224.0.0.0", 4, "ipv4");
+blockedDownloadNetworks.addSubnet("240.0.0.0", 4, "ipv4");
+blockedDownloadNetworks.addSubnet("::", 128, "ipv6");
+blockedDownloadNetworks.addSubnet("::1", 128, "ipv6");
+blockedDownloadNetworks.addSubnet("100::", 64, "ipv6");
+blockedDownloadNetworks.addSubnet("2001:db8::", 32, "ipv6");
+blockedDownloadNetworks.addSubnet("fc00::", 7, "ipv6");
+blockedDownloadNetworks.addSubnet("fe80::", 10, "ipv6");
+blockedDownloadNetworks.addSubnet("ff00::", 8, "ipv6");
+
+export function isPrivateNetworkAddress(value: string) {
+  const address = value.toLowerCase().replace(/^\[|\]$/g, "").split("%", 1)[0] ?? "";
+  const family = isIP(address);
+  if (!family) return false;
+  return blockedDownloadNetworks.check(address, family === 4 ? "ipv4" : "ipv6");
+}
+
+type HostResolver = (hostname: string) => Promise<Array<{ address: string }>>;
+
+const resolveHostAddresses: HostResolver = async (hostname) =>
+  lookup(hostname, { all: true, verbatim: true });
+
+async function safeSeedanceDownloadUrl(
+  value: string,
+  resolveHost: HostResolver,
+) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new HttpError("Seedance 2.5 returned an invalid video URL.", 502);
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hostname === "localhost" ||
+    url.hostname.endsWith(".localhost") ||
+    isPrivateNetworkAddress(url.hostname)
+  ) {
+    throw new HttpError("Seedance 2.5 returned an unsafe video URL.", 502);
+  }
+  let addresses: Array<{ address: string }>;
+  try {
+    addresses = await resolveHost(url.hostname);
+  } catch {
+    throw new HttpError("Seedance 2.5 returned an unreachable video host.", 502);
+  }
+  if (!addresses.length || addresses.some(({ address }) => isPrivateNetworkAddress(address))) {
+    throw new HttpError("Seedance 2.5 returned an unsafe video host.", 502);
+  }
+  return url;
+}
+
+async function downloadSeedanceVideo(
+  value: string,
+  signal?: AbortSignal,
+  resolveHost: HostResolver = resolveHostAddresses,
+) {
+  let url = await safeSeedanceDownloadUrl(value, resolveHost);
+  let response: Response | undefined;
+  for (let redirect = 0; redirect <= 5; redirect += 1) {
+    response = await fetch(url, {
+      headers: { Accept: "video/*,application/octet-stream" },
+      redirect: "manual",
+      signal: combinedTimeoutSignal(2 * 60_000, signal),
+    });
+    if (response.status < 300 || response.status >= 400) break;
+    const location = response.headers.get("location");
+    await response.body?.cancel().catch(() => undefined);
+    if (!location || redirect === 5) {
+      throw new HttpError("Seedance video download redirected too many times.", 502);
+    }
+    url = await safeSeedanceDownloadUrl(new URL(location, url).href, resolveHost);
+  }
+  if (!response) throw new HttpError("Seedance 2.5 returned no video response.", 502);
+  await assertUpstream(response, "Seedance video download");
+  const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
+  if (
+    contentType &&
+    !contentType.startsWith("video/") &&
+    contentType !== "application/octet-stream"
+  ) {
+    throw new HttpError("Seedance 2.5 returned an unexpected download format.", 502);
+  }
+  const declaredLengthHeader = response.headers.get("content-length")?.trim();
+  const declaredLength = declaredLengthHeader ? Number(declaredLengthHeader) : undefined;
+  if (
+    declaredLength !== undefined &&
+    Number.isFinite(declaredLength) &&
+    declaredLength > MAX_SEEDANCE_VIDEO_BYTES
+  ) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new HttpError("Seedance 2.5 returned a video larger than 128 MB.", 502);
+  }
+  if (!response.body) throw new HttpError("Seedance 2.5 returned an empty video.", 502);
+  const reader = response.body.getReader();
+  const base64Parts: string[] = [];
+  let carry = Buffer.alloc(0);
+  let byteLength = 0;
+  while (true) {
+    const { done, value: chunk } = await reader.read();
+    if (done) break;
+    byteLength += chunk.byteLength;
+    if (byteLength > MAX_SEEDANCE_VIDEO_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new HttpError("Seedance 2.5 returned a video larger than 128 MB.", 502);
+    }
+    const bytes = carry.byteLength
+      ? Buffer.concat([carry, Buffer.from(chunk)], carry.byteLength + chunk.byteLength)
+      : Buffer.from(chunk);
+    const completeLength = bytes.byteLength - (bytes.byteLength % 3);
+    if (completeLength) base64Parts.push(bytes.subarray(0, completeLength).toString("base64"));
+    carry = Buffer.from(bytes.subarray(completeLength));
+  }
+  if (!byteLength) throw new HttpError("Seedance 2.5 returned an empty video.", 502);
+  if (carry.byteLength) base64Parts.push(carry.toString("base64"));
+  return {
+    dataBase64: base64Parts.join(""),
+    mimeType: contentType?.startsWith("video/") ? contentType : "video/mp4",
+  };
+}
+
+let activeSeedanceDownloads = 0;
+interface SeedanceDownloadWaiter {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
+const waitingSeedanceDownloads: SeedanceDownloadWaiter[] = [];
+
+async function acquireSeedanceDownload(signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (activeSeedanceDownloads < 1) {
+    activeSeedanceDownloads = 1;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const waiter: SeedanceDownloadWaiter = { resolve, reject, signal };
+    waiter.onAbort = () => {
+      const index = waitingSeedanceDownloads.indexOf(waiter);
+      if (index >= 0) waitingSeedanceDownloads.splice(index, 1);
+      reject(signal?.reason ?? new DOMException("The request was aborted.", "AbortError"));
+    };
+    signal?.addEventListener("abort", waiter.onAbort, { once: true });
+    waitingSeedanceDownloads.push(waiter);
+    if (signal?.aborted) waiter.onAbort();
+  });
+}
+
+function releaseSeedanceDownload() {
+  while (waitingSeedanceDownloads.length) {
+    const waiter = waitingSeedanceDownloads.shift();
+    if (!waiter) break;
+    if (waiter.onAbort) waiter.signal?.removeEventListener("abort", waiter.onAbort);
+    if (waiter.signal?.aborted) {
+      waiter.reject(
+        waiter.signal.reason ?? new DOMException("The request was aborted.", "AbortError"),
+      );
+      continue;
+    }
+    waiter.resolve();
+    return;
+  }
+  activeSeedanceDownloads = 0;
+}
+
+async function withSeedanceDownloadLimit<T>(
+  operation: () => Promise<T>,
+  signal?: AbortSignal,
+) {
+  await acquireSeedanceDownload(signal);
+  try {
+    return await operation();
+  } finally {
+    releaseSeedanceDownload();
+  }
+}
+
+function seedanceIdempotencyKey(request: GenerationRequest, optionIndex: number) {
+  const source = request.explorationKey?.trim() || randomBytes(16).toString("hex");
+  const safeSource = source.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 96);
+  return `show-maker-${safeSource || randomBytes(16).toString("hex")}-${optionIndex + 1}`;
+}
+
+export async function generateSeedanceOption(
+  environment: ProviderEnvironment,
+  request: GenerationRequest,
+  optionIndex: number,
+  signal?: AbortSignal,
+  resolveHost: HostResolver = resolveHostAddresses,
+): Promise<GeneratedOption> {
+  if (!environment.seedanceApiKey) {
+    throw new HttpError("Seedance key was not found in Show Maker's local .env file.", 503);
+  }
+  const payload = buildSeedanceVideoPayload(request, optionIndex);
+  const response = await fetchSeedance(`${SEEDANCE_API_BASE}/video/seedance25`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${environment.seedanceApiKey}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": seedanceIdempotencyKey(request, optionIndex),
+    },
+    body: JSON.stringify(payload),
+  }, 3, signal);
+  await assertUpstream(response, "Seedance2AI");
+  const submitted = (await response.json()) as SeedanceTask;
+  if (!submitted.id) throw new HttpError("Seedance2AI returned no task ID.", 502);
+  const task = await pollSeedanceTask(
+    environment.seedanceApiKey,
+    submitted.id,
+    signal,
+  );
+  const video = await withSeedanceDownloadLimit(
+    () => downloadSeedanceVideo(task.output?.video_url ?? "", signal, resolveHost),
+    signal,
+  );
+  return {
+    ...video,
+    provider: "seedance",
+    model: task.model?.trim() || submitted.model?.trim() || SEEDANCE_MODEL,
+    durationSeconds: Number(payload.duration),
+  };
+}
+
 function optionError(
   provider: GeneratedOption["provider"],
   model: string,
@@ -1150,10 +1641,28 @@ function optionError(
 async function generateOptions(
   environment: ProviderEnvironment,
   request: GenerationRequest,
+  signal?: AbortSignal,
 ): Promise<GeneratedOption[]> {
   const optionCount = normalizeOptionCount(request.optionCount);
   if (request.purpose === "scene-video") {
-    throw new HttpError("Seedance is not configured yet. Upload remains available for scene clips.", 503);
+    if (optionCount !== 1) {
+      throw new HttpError("Scene video options must be submitted one at a time.");
+    }
+    const optionIndex = normalizeOptionIndex(request.optionIndex);
+    if (optionIndex + optionCount > 3) {
+      throw new HttpError("The requested Seedance option range exceeds three choices.");
+    }
+    const settled = await Promise.allSettled(
+      Array.from({ length: optionCount }, (_, index) =>
+        generateSeedanceOption(environment, request, optionIndex + index, signal),
+      ),
+    );
+    signal?.throwIfAborted();
+    return settled.map((result) =>
+      result.status === "fulfilled"
+        ? result.value
+        : optionError("seedance", SEEDANCE_MODEL, result.reason),
+    );
   }
   if (request.purpose === "character-voice") {
     return generateVoiceOptions(environment, request, optionCount);
@@ -1286,8 +1795,22 @@ export function providerBridgePlugin(): Plugin {
 
           if (pathname === "/api/providers/generate" && request.method === "POST") {
             assertAuthorizedMutation(request, bridgeToken);
-            const body = await readJson<GenerationRequest>(request);
-            sendJson(response, 200, { options: await generateOptions(environment, body) });
+            const controller = new AbortController();
+            const abortOnDisconnect = () => {
+              if (!response.writableEnded) {
+                controller.abort(new DOMException("The client disconnected.", "AbortError"));
+              }
+            };
+            request.once("aborted", abortOnDisconnect);
+            response.once("close", abortOnDisconnect);
+            try {
+              const body = await readJson<GenerationRequest>(request);
+              const options = await generateOptions(environment, body, controller.signal);
+              if (!controller.signal.aborted) sendJson(response, 200, { options });
+            } finally {
+              request.off("aborted", abortOnDisconnect);
+              response.off("close", abortOnDisconnect);
+            }
             return;
           }
 
@@ -1300,6 +1823,7 @@ export function providerBridgePlugin(): Plugin {
 
           sendJson(response, 404, { error: "Provider route not found." });
         } catch (error) {
+          if (response.destroyed || response.writableEnded) return;
           const status = error instanceof HttpError ? error.status : 500;
           const message = error instanceof Error ? error.message : "Provider bridge failed.";
           sendJson(response, status, { error: message });

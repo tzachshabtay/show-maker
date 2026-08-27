@@ -4,21 +4,27 @@ import type {
   GeneratorSlot,
   MediaCandidate,
   PromptValue,
+  ReferenceOption,
   ShowProject,
 } from "../domain/model";
 import { createId, nowIso } from "../domain/factories";
 import {
   findGenerationContext,
   findGeneratorSlot,
-  resolveTextReference,
+  resolvePromptReference,
 } from "../domain/queries";
-import { imageReferenceRole, selectedCandidate } from "../domain/references";
+import {
+  imageReferenceRole,
+  selectedCandidate,
+  stripAttachedReferenceTokens,
+} from "../domain/references";
 import {
   base64ToBlob,
   blobToBase64,
   promoteDesignedVoice,
   requestProviderGeneration,
   type GenerationReferencePayload,
+  type ProviderGenerationOption,
 } from "../platform/providers";
 import { loadMediaBlob, saveMediaBlob } from "../platform/web/database";
 import { useWorkspace } from "../state/workspace";
@@ -123,10 +129,12 @@ function referenceText(
   show: ShowProject,
   prompt: PromptValue,
   implicitSlots: GeneratorSlot[] = [],
+  referenceOptions: ReferenceOption[] = [],
 ) {
   const values = prompt.referenceIds
     .filter((id) => id.startsWith("text:"))
-    .map((id) => resolveTextReference(show, id)?.trim())
+    .map((id) => resolvePromptReference(show, id))
+    .map((value) => value && stripAttachedReferenceTokens(value, referenceOptions).trim())
     .filter((value): value is string => Boolean(value));
   const referencedSlots = [
     ...implicitSlots,
@@ -142,7 +150,15 @@ function referenceText(
         `Selected visual concept${candidate.provider.conceptTitle ? ` (${candidate.provider.conceptTitle})` : ""}: ${candidate.provider.conceptBrief}`,
       );
     }
-    const sourceDescription = candidate?.snapshot?.prompt.trim();
+    const sourceDescription = candidate?.snapshot
+      ? stripAttachedReferenceTokens(
+          {
+            text: candidate.snapshot.prompt,
+            referenceIds: candidate.snapshot.referenceIds,
+          },
+          referenceOptions,
+        ).trim()
+      : undefined;
     if (sourceDescription) values.push(sourceDescription);
     else if (candidate?.fileName || candidate?.label) {
       values.push(`Selected project reference: ${candidate.fileName ?? candidate.label}`);
@@ -155,7 +171,11 @@ export function useGenerationActions(showId: string) {
   const { document, mutate, systemMutate } = useWorkspace();
 
   const generate = useCallback(
-    async (slotId: string, prompt: PromptValue) => {
+    async (
+      slotId: string,
+      prompt: PromptValue,
+      referenceOptions: ReferenceOption[] = [],
+    ) => {
       const currentShow = document.shows.find((show) => show.id === showId);
       if (!currentShow) return;
       const currentSlot = findGeneratorSlot(currentShow, slotId);
@@ -209,14 +229,19 @@ export function useGenerationActions(showId: string) {
         const voiceCandidate = context?.dialogue?.character
           ? selectedCandidate(context.dialogue.character.voice)
           : undefined;
-        const options = await requestProviderGeneration({
+        const providerRequest = {
           purpose: currentSlot.purpose,
-          prompt: prompt.text,
-          stylePrompt: currentShow.config.stylePrompt.text,
+          prompt: currentSlot.purpose === "scene-video"
+            ? stripAttachedReferenceTokens(prompt, referenceOptions)
+            : prompt.text,
+          stylePrompt: currentSlot.purpose === "scene-video"
+            ? stripAttachedReferenceTokens(currentShow.config.stylePrompt, referenceOptions)
+            : currentShow.config.stylePrompt.text,
           referenceText: referenceText(
             currentShow,
             prompt,
             context?.implicitReferenceSlots,
+            referenceOptions,
           ),
           references: await resolveImageReferences(currentShow, currentSlot, prompt),
           optionCount: 3,
@@ -231,68 +256,97 @@ export function useGenerationActions(showId: string) {
           languageCode: currentShow.config.language?.code ?? "en",
           voicePreviewText: currentShow.config.language?.voicePreviewText ?? "",
           explorationKey: batchId,
-        });
+        };
 
-        await Promise.all(
-          candidates.map(async (candidate, index) => {
-            const option = options[index];
-            if (!option?.dataBase64 || !option.mimeType || option.error) {
-              systemMutate((draft) => {
-                const show = draft.shows.find((item) => item.id === showId);
-                if (!show) return;
-                const slot = findGeneratorSlot(show as ShowProject, slotId);
-                const target = slot ? candidateInSlot(slot, candidate.id) : undefined;
-                if (!slot || !target) return;
-                if (option?.conceptTitle) target.label = option.conceptTitle;
-                target.status = "failed";
-                target.errorMessage = option?.error ?? "The provider returned no media for this option.";
-                if (option) {
-                  target.provider = {
-                    id: option.provider,
-                    model: option.model,
-                    conceptTitle: option.conceptTitle,
-                    conceptBrief: option.conceptBrief,
-                    conceptSource: option.conceptSource,
-                    previewText: option.previewText,
-                    languageCode: option.languageCode,
-                  };
-                }
-                finishBatch(slot, batchId);
-              });
-              return;
-            }
-
-            const blob = base64ToBlob(option.dataBase64, option.mimeType);
-            const blobId = createId("blob");
-            await saveMediaBlob(blobId, blob);
+        const persistOption = async (
+          candidate: MediaCandidate,
+          index: number,
+          option?: ProviderGenerationOption,
+        ) => {
+          if (!option?.dataBase64 || !option.mimeType || option.error) {
             systemMutate((draft) => {
               const show = draft.shows.find((item) => item.id === showId);
               if (!show) return;
               const slot = findGeneratorSlot(show as ShowProject, slotId);
               const target = slot ? candidateInSlot(slot, candidate.id) : undefined;
               if (!slot || !target) return;
-              target.status = "complete";
-              target.label = option.conceptTitle ?? target.label;
-              target.blobId = blobId;
-              target.mimeType = option.mimeType;
-              target.byteLength = blob.size;
-              target.fileName = `${context?.ownerName ?? currentSlot.purpose} · ${option.conceptTitle ?? `Option ${index + 1}`}`;
-              target.provider = {
-                id: option.provider,
-                model: option.model,
-                generatedVoiceId: option.generatedVoiceId,
-                durationSeconds: option.durationSeconds,
-                conceptTitle: option.conceptTitle,
-                conceptBrief: option.conceptBrief,
-                conceptSource: option.conceptSource,
-                previewText: option.previewText,
-                languageCode: option.languageCode,
-              };
-              target.errorMessage = undefined;
+              if (option?.conceptTitle) target.label = option.conceptTitle;
+              target.status = "failed";
+              target.errorMessage = option?.error ?? "The provider returned no media for this option.";
+              if (option) {
+                target.provider = {
+                  id: option.provider,
+                  model: option.model,
+                  conceptTitle: option.conceptTitle,
+                  conceptBrief: option.conceptBrief,
+                  conceptSource: option.conceptSource,
+                  previewText: option.previewText,
+                  languageCode: option.languageCode,
+                };
+              }
               finishBatch(slot, batchId);
             });
-          }),
-        );
+            return;
+          }
+
+          const blob = base64ToBlob(option.dataBase64, option.mimeType);
+          const blobId = createId("blob");
+          await saveMediaBlob(blobId, blob);
+          systemMutate((draft) => {
+            const show = draft.shows.find((item) => item.id === showId);
+            if (!show) return;
+            const slot = findGeneratorSlot(show as ShowProject, slotId);
+            const target = slot ? candidateInSlot(slot, candidate.id) : undefined;
+            if (!slot || !target) return;
+            target.status = "complete";
+            target.label = option.conceptTitle ?? target.label;
+            target.blobId = blobId;
+            target.mimeType = option.mimeType;
+            target.byteLength = blob.size;
+            target.fileName = `${context?.ownerName ?? currentSlot.purpose} · ${option.conceptTitle ?? `Option ${index + 1}`}`;
+            target.provider = {
+              id: option.provider,
+              model: option.model,
+              generatedVoiceId: option.generatedVoiceId,
+              durationSeconds: option.durationSeconds,
+              conceptTitle: option.conceptTitle,
+              conceptBrief: option.conceptBrief,
+              conceptSource: option.conceptSource,
+              previewText: option.previewText,
+              languageCode: option.languageCode,
+            };
+            target.errorMessage = undefined;
+            finishBatch(slot, batchId);
+          });
+        };
+
+        if (currentSlot.purpose === "scene-video") {
+          await Promise.all(
+            candidates.map(async (candidate, index) => {
+              try {
+                const [option] = await requestProviderGeneration({
+                  ...providerRequest,
+                  optionCount: 1,
+                  optionIndex: index,
+                });
+                await persistOption(candidate, index, option);
+              } catch (error) {
+                await persistOption(candidate, index, {
+                  provider: "seedance",
+                  model: "Seedance 2.5",
+                  error: readableError(error),
+                });
+              }
+            }),
+          );
+        } else {
+          const options = await requestProviderGeneration(providerRequest);
+          await Promise.all(
+            candidates.map((candidate, index) =>
+              persistOption(candidate, index, options[index]),
+            ),
+          );
+        }
       } catch (error) {
         const message = readableError(error);
         systemMutate((draft) => {

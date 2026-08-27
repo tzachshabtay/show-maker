@@ -75,9 +75,7 @@ function GeneratorCardContent({
   const connection = providerStatus?.providers[providerKey];
   const providerDisabledReason = !providersLoading && connection && !connection.available
     ? providerKey === "seedance"
-      ? connection.credentialDetected
-        ? "Seedance key detected—the scene-video adapter still needs to be connected"
-        : "Seedance key was not found in Show Maker's local .env file"
+      ? "Seedance key was not found in Show Maker's local .env file"
       : `${connection.label} key was not found in Show Maker's local .env file`
     : undefined;
   const promptDisabledReason = !prompt.text.trim() ? "Write a prompt before generating" : undefined;

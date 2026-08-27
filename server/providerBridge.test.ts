@@ -1,13 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  buildSeedanceVideoPayload,
   buildDialogueSpeechPayload,
   buildVoiceDesignPayload,
+  composeSeedancePrompt,
   composeVisualPrompt,
   fallbackCharacterConceptBriefs,
+  generateSeedanceOption,
+  isPrivateNetworkAddress,
   parseCharacterConceptResponse,
   providerStatus,
   requestsMusicVocals,
   safeApiMessage,
+  seedanceAspectRatio,
+  seedanceResolution,
 } from "./providerBridge";
 
 const hebrewAudition =
@@ -275,7 +281,7 @@ describe("provider errors", () => {
 });
 
 describe("local provider credentials", () => {
-  it("detects a Seedance key without reporting the unfinished adapter as ready", () => {
+  it("reports the Seedance2AI adapter as ready when its local key exists", () => {
     const status = providerStatus({
       seedanceApiKey: "local-test-key",
       openAiImageModel: "gpt-image-2",
@@ -286,11 +292,156 @@ describe("local provider credentials", () => {
 
     expect(status.credentialSource).toBe("Show Maker .env");
     expect(status.providers.seedance).toMatchObject({
-      available: false,
+      available: true,
       credentialDetected: true,
-      model: "Key detected",
+      label: "Seedance2AI",
+      model: "Seedance 2.5",
     });
     expect(JSON.stringify(status)).not.toContain("local-test-key");
+  });
+});
+
+describe("Seedance 2.5 scene generation", () => {
+  const sceneRequest = {
+    purpose: "scene-video" as const,
+    prompt: "The captain crosses the bridge while the crew prepares for launch.",
+    stylePrompt: "Hand-painted retro-futurist prestige animation.",
+    referenceText: ["The bridge uses curved brass consoles and cool blue practical lights."],
+    optionCount: 3,
+    canvas: { width: 1920, height: 1080 },
+    durationSeconds: 8,
+    languageCode: "he" as const,
+    explorationKey: "batch-scene-1",
+  };
+
+  it("maps show canvas settings to supported Seedance values", () => {
+    expect(seedanceAspectRatio({ width: 1920, height: 1080 })).toBe("16:9");
+    expect(seedanceAspectRatio({ width: 1080, height: 1920 })).toBe("9:16");
+    expect(seedanceAspectRatio({ width: 1080, height: 1080 })).toBe("1:1");
+    expect(seedanceResolution({ width: 1280, height: 720 })).toBe("720p");
+    expect(seedanceResolution({ width: 1920, height: 1080 })).toBe("1080p");
+    expect(seedanceResolution({ width: 2560, height: 1440 })).toBe("1080p-plus");
+    expect(seedanceResolution({ width: 3840, height: 2160 })).toBe("1080p-plus");
+  });
+
+  it("builds the separate 2.5 contract without 2.0-only fields", () => {
+    const payload = buildSeedanceVideoPayload(sceneRequest, 1);
+
+    expect(payload).toMatchObject({
+      mode: "text-to-video",
+      channel: "standard",
+      aspect_ratio: "16:9",
+      duration: "8",
+      resolution: "1080p",
+      generate_audio: true,
+    });
+    expect(payload.prompt).toContain(sceneRequest.prompt);
+    expect(payload.prompt).toContain(sceneRequest.stylePrompt);
+    expect(payload.prompt).toContain("Hebrew (Israel)");
+    expect(payload).not.toHaveProperty("quality_tier");
+    expect(payload).not.toHaveProperty("seed");
+    expect(payload).not.toHaveProperty("fixed_lens");
+  });
+
+  it("gives the three clips distinct direction while preserving the scene", () => {
+    const prompts = [0, 1, 2].map((index) => composeSeedancePrompt(sceneRequest, index));
+
+    expect(new Set(prompts).size).toBe(3);
+    prompts.forEach((prompt) => {
+      expect(prompt).toContain(sceneRequest.prompt);
+      expect(prompt).toContain(sceneRequest.referenceText[0]);
+    });
+  });
+
+  it("rejects scene durations outside the provider contract", () => {
+    expect(() =>
+      buildSeedanceVideoPayload({ ...sceneRequest, durationSeconds: 31 }, 0),
+    ).toThrow("4 to 30 seconds");
+    expect(() =>
+      buildSeedanceVideoPayload({ ...sceneRequest, durationSeconds: 3 }, 0),
+    ).toThrow("4 to 30 seconds");
+  });
+
+  it("rejects unresolved UI reference tokens before spending credits", () => {
+    expect(() =>
+      buildSeedanceVideoPayload({ ...sceneRequest, stylePrompt: "Match @Style board" }, 0),
+    ).toThrow("unresolved @ references");
+  });
+
+  it("blocks local and IPv4-mapped download addresses", () => {
+    expect(isPrivateNetworkAddress("127.0.0.1")).toBe(true);
+    expect(isPrivateNetworkAddress("::1")).toBe(true);
+    expect(isPrivateNetworkAddress("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateNetworkAddress("8.8.8.8")).toBe(false);
+    expect(isPrivateNetworkAddress("2606:4700:4700::1111")).toBe(false);
+  });
+
+  it("submits, polls, and immediately downloads the finished clip", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ id: "sd2_test", status: "processing", model: "seedance25" }),
+          { status: 202, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "sd2_test",
+            status: "completed",
+            model: "seedance25",
+            output: { video_url: "https://cdn.example.test/scene.mp4" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0, 1, 2, 3]), {
+          status: 200,
+          headers: { "Content-Type": "video/mp4", "Content-Length": "4" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const result = await generateSeedanceOption(
+        {
+          seedanceApiKey: "local-test-key",
+          openAiImageModel: "gpt-image-2",
+          openAiConceptModel: "gpt-5.4-mini",
+          elevenLabsOutputFormat: "mp3_44100_128",
+          source: "Show Maker .env",
+        },
+        sceneRequest,
+        0,
+        undefined,
+        async () => [{ address: "93.184.216.34" }],
+      );
+
+      expect(result).toMatchObject({
+        provider: "seedance",
+        model: "seedance25",
+        mimeType: "video/mp4",
+        dataBase64: "AAECAw==",
+        durationSeconds: 8,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        "https://www.seedance2ai.io/api/v1/video/seedance25",
+      );
+      const submitHeaders = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+      expect(submitHeaders.get("Authorization")).toBe("Bearer local-test-key");
+      expect(submitHeaders.get("Idempotency-Key")).toBe("show-maker-batch-scene-1-1");
+      expect(fetchMock.mock.calls[1]?.[0]).toBe(
+        "https://www.seedance2ai.io/api/v1/tasks/sd2_test",
+      );
+      expect(fetchMock.mock.calls[2]?.[0]).toEqual(
+        new URL("https://cdn.example.test/scene.mp4"),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

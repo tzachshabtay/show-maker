@@ -4,11 +4,34 @@ import type {
   GeneratorSlot,
   LibraryKind,
   MediaKind,
+  PromptValue,
   ReferenceOption,
   ResourceLibrary,
   ScopeRef,
   ShowProject,
 } from "./model";
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function stripAttachedReferenceTokens(
+  prompt: PromptValue,
+  options: ReferenceOption[],
+) {
+  const attachedLabels = prompt.referenceIds
+    .map((id) => options.find((option) => option.id === id)?.label)
+    .filter((label): label is string => Boolean(label))
+    .sort((left, right) => right.length - left.length);
+  let result = prompt.text;
+  for (const label of new Set(attachedLabels)) {
+    result = result.replace(
+      new RegExp(`@${escapeRegExp(label)}(?=$|[\\s.,!?;:…)}\\]])`, "gu"),
+      "",
+    );
+  }
+  return result.replace(/[ \t]{2,}/gu, " ").trim();
+}
 
 export function imageReferenceRole(
   target: GeneratorSlot,
