@@ -9,9 +9,18 @@ describe("domain factories", () => {
     expect(show.config.language.code).toBe("en");
     expect(show.config.language.voicePreviewText.trim().length).toBeGreaterThanOrEqual(100);
     expect(show.config.language.voicePreviewText.trim().length).toBeLessThanOrEqual(1000);
+    expect(show.config.generationDefaults).toEqual({ images: 3, sounds: 3, videos: 3 });
     expect(show.common.scenes).toEqual([]);
     expect(show.episodeFolders).toEqual([]);
     expect(show.episodes).toEqual([]);
+  });
+
+  it("gives each show an independent set of generation defaults", () => {
+    const first = createShow("First");
+    const second = createShow("Second");
+    first.config.generationDefaults.images = 1;
+
+    expect(second.config.generationDefaults.images).toBe(3);
   });
 
   it("can create an episode directly inside a folder", () => {

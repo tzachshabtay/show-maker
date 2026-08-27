@@ -45,6 +45,7 @@ export interface GenerationRequest {
   referenceText?: string[];
   references?: ProviderReference[];
   optionCount?: number;
+  totalOptionCount?: number;
   optionIndex?: number;
   canvas?: { width: number; height: number };
   durationSeconds?: number;
@@ -250,6 +251,21 @@ function normalizeOptionCount(value?: number) {
   return value;
 }
 
+function totalOptionCount(request: GenerationRequest) {
+  return normalizeOptionCount(request.totalOptionCount ?? request.optionCount);
+}
+
+function optionPosition(
+  request: GenerationRequest,
+  optionIndex: number,
+  label: string,
+) {
+  const total = totalOptionCount(request);
+  return total === 1
+    ? `${label} 1`
+    : `${label} ${optionIndex + 1} of ${total}`;
+}
+
 function normalizeOptionIndex(value?: number) {
   if (value === undefined) return 0;
   if (!Number.isInteger(value) || value < 0 || value > 2) {
@@ -407,7 +423,7 @@ export function composeSeedancePrompt(
       ? `Project references and continuity notes:\n${references.join("\n\n")}`
       : undefined,
     `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
-    `Generation option ${optionIndex + 1} of 3:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
+    `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
     "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
     "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
   ]
@@ -543,7 +559,7 @@ function fallbackCharacterConcepts(
 
 const purposeVariationFocus: Partial<Record<GeneratorPurpose, string>> = {
   "character-sheet":
-    "The three outputs must feel like genuinely different casting/concept candidates. Vary facial geometry, body silhouette, hair treatment, costume construction, material language, and color accents wherever the user did not specify them.",
+    "Every output in the batch must feel like a genuinely different casting/concept candidate. Vary facial geometry, body silhouette, hair treatment, costume construction, material language, and color accents wherever the user did not specify them.",
   "outfit-image":
     "Keep the referenced person's identity exact, but make this wardrobe concept distinct through silhouette, layering, materials, construction details, and accent colors.",
   "location-image":
@@ -588,13 +604,14 @@ export function composeVisualPrompt(
 ) {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
+  const requestedOptionCount = totalOptionCount(request);
   const identityLocked = request.references?.some((reference) => reference.role === "character-identity") ?? false;
   const assignedCharacterBrief = request.purpose === "character-sheet"
-    ? characterConceptBrief ?? fallbackCharacterConceptBriefs(3)[optionIndex]
+    ? characterConceptBrief ?? fallbackCharacterConceptBriefs(requestedOptionCount)[optionIndex]
     : undefined;
   const conceptAssignment = assignedCharacterBrief
     ? [
-        `Assigned casting concept for option ${optionIndex + 1} of 3:\n${assignedCharacterBrief}`,
+        `${optionPosition(request, optionIndex, "Assigned casting concept for option")}:\n${assignedCharacterBrief}`,
         identityLocked
           ? "An identity reference is present: preserve that person's identity, and apply contrast only to attributes the brief and reference leave free."
           : "No character-identity reference is present: render this exact casting concept as its own person. Do not average it with, anticipate, or borrow traits from any other option in the batch.",
@@ -610,7 +627,7 @@ export function composeVisualPrompt(
     references?.length ? `Referenced project notes:\n${references.join("\n\n")}` : undefined,
     referenceRoleContract(request),
     conceptAssignment ??
-      `Concept exploration assignment for option ${optionIndex + 1} of 3:\n${visualExplorationBriefs[optionIndex] ?? visualExplorationBriefs[0]}`,
+      `${optionPosition(request, optionIndex, "Concept exploration assignment for option")}:\n${visualExplorationBriefs[optionIndex] ?? visualExplorationBriefs[0]}`,
     variationFocus,
     "Treat the shared show style as the visual rendering language, not as a reason to repeat the same subject design. Honor all explicit facts and supplied identity references. Explicit user facts are authoritative; concept-plan choices fill only unspecified attributes.",
     "Do not add captions, labels, borders, contact-sheet UI, or watermarks unless the brief explicitly requests text.",
@@ -1176,7 +1193,7 @@ function composeAudioPrompt(request: GenerationRequest, optionIndex: number) {
     requirePrompt(request.prompt),
     `Show language: ${language} (${request.languageCode === "he" ? "he" : "en"}). Do not invent pseudo-language or unintelligible words.`,
     related?.length ? `Creative references from this show:\n${related.join("\n\n")}` : undefined,
-    `Create variation ${optionIndex + 1} of 3 with a distinct interpretation while preserving the requested identity and function.`,
+    `Create ${optionPosition(request, optionIndex, "variation")} with a distinct interpretation while preserving the requested identity and function.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -1649,8 +1666,9 @@ async function generateOptions(
       throw new HttpError("Scene video options must be submitted one at a time.");
     }
     const optionIndex = normalizeOptionIndex(request.optionIndex);
-    if (optionIndex + optionCount > 3) {
-      throw new HttpError("The requested Seedance option range exceeds three choices.");
+    const batchOptionCount = totalOptionCount(request);
+    if (optionIndex + optionCount > batchOptionCount) {
+      throw new HttpError("The requested Seedance option range exceeds its batch size.");
     }
     const settled = await Promise.allSettled(
       Array.from({ length: optionCount }, (_, index) =>

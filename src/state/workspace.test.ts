@@ -11,6 +11,7 @@ function legacyDocument(showId: string, name: string): AppDocument {
   const show = createShow(name);
   show.id = showId;
   delete (show.config as Partial<ShowConfig>).language;
+  delete (show.config as Partial<ShowConfig>).generationDefaults;
   return {
     schemaVersion: 1,
     shows: [show],
@@ -18,7 +19,7 @@ function legacyDocument(showId: string, name: string): AppDocument {
 }
 
 describe("workspace schema migration", () => {
-  it("upgrades every history lane to v2 and adds language defaults without changing show IDs", () => {
+  it("upgrades every history lane to v3 and adds missing show defaults without changing show IDs", () => {
     const history: WorkspaceHistory = {
       past: [
         {
@@ -44,7 +45,7 @@ describe("workspace schema migration", () => {
       migrated.future[0]?.document,
     ];
 
-    expect(documents.map((document) => document?.schemaVersion)).toEqual([2, 2, 2]);
+    expect(documents.map((document) => document?.schemaVersion)).toEqual([3, 3, 3]);
     expect(documents.map((document) => document?.shows[0]?.id)).toEqual([
       "show-past",
       "show-present",
@@ -55,13 +56,55 @@ describe("workspace schema migration", () => {
       expect(language?.code).toBe("en");
       expect(language?.voicePreviewText.trim().length).toBeGreaterThanOrEqual(100);
       expect(language?.voicePreviewText.trim().length).toBeLessThanOrEqual(1000);
+      expect(document?.shows[0]?.config.generationDefaults).toEqual({
+        images: 3,
+        sounds: 3,
+        videos: 3,
+      });
     });
+  });
+
+  it("preserves valid generation defaults and repairs invalid persisted values", () => {
+    const validShow = createShow("Valid counts");
+    validShow.config.revision = 8;
+    validShow.config.generationDefaults = { images: 1, sounds: 2, videos: 3 };
+    const invalidShow = createShow("Invalid counts");
+    invalidShow.config.revision = 5;
+    invalidShow.config.generationDefaults = {
+      images: 0,
+      sounds: 2,
+      videos: 4,
+    } as unknown as ShowConfig["generationDefaults"];
+    const history = {
+      past: [],
+      present: {
+        schemaVersion: 2,
+        shows: [validShow, invalidShow],
+      },
+      future: [],
+    } as unknown as WorkspaceHistory;
+
+    const migrated = migrateWorkspaceHistory(history);
+    expect(migrated.present.schemaVersion).toBe(3);
+    expect(migrated.present.shows[0]?.config.generationDefaults).toEqual({
+      images: 1,
+      sounds: 2,
+      videos: 3,
+    });
+    expect(migrated.present.shows[0]?.config.revision).toBe(8);
+    expect(migrated.present.shows[1]?.config.generationDefaults).toEqual({
+      images: 3,
+      sounds: 2,
+      videos: 3,
+    });
+    expect(migrated.present.shows[1]?.config.revision).toBe(5);
+    expect(migrateWorkspaceHistory(migrated)).toEqual(migrated);
   });
 
   it("preserves an in-progress audition-script edit even while it is temporarily invalid", () => {
     const show = createShow("Draft Script");
     show.config.language.voicePreviewText = "עדיין בעריכה";
-    const document: AppDocument = { schemaVersion: 2, shows: [show] };
+    const document: AppDocument = { schemaVersion: 3, shows: [show] };
     const history: WorkspaceHistory = { past: [], present: document, future: [] };
 
     expect(
@@ -83,7 +126,7 @@ describe("workspace schema migration", () => {
       const episode = createEpisode("Pilot", 1);
       episode.library.characters.push(episodeCharacter);
       show.episodes.push(episode);
-      return { schemaVersion: 2 as const, shows: [show] };
+      return { schemaVersion: 3 as const, shows: [show] };
     };
     const history: WorkspaceHistory = {
       past: [{ document: makeDocument("past"), label: "Past", timestamp: 1 }],
@@ -111,7 +154,7 @@ describe("workspace schema migration", () => {
     show.common.characters.push(character);
     const history: WorkspaceHistory = {
       past: [],
-      present: { schemaVersion: 2, shows: [show] },
+      present: { schemaVersion: 3, shows: [show] },
       future: [],
     };
 

@@ -8,6 +8,7 @@ import type {
   ShowProject,
 } from "../domain/model";
 import { createId, nowIso } from "../domain/factories";
+import { generationOptionCount } from "../domain/generationDefaults";
 import {
   findGenerationContext,
   findGeneratorSlot,
@@ -182,6 +183,10 @@ export function useGenerationActions(showId: string) {
       if (!currentSlot) return;
 
       const context = findGenerationContext(currentShow, slotId);
+      const optionCount = generationOptionCount(
+        currentShow.config,
+        currentSlot.mediaKind,
+      );
       const batchId = createId("batch");
       const timestamp = nowIso();
       const snapshot = {
@@ -192,10 +197,11 @@ export function useGenerationActions(showId: string) {
         languageCode: currentShow.config.language?.code ?? "en",
         voicePreviewText: currentShow.config.language?.voicePreviewText ?? "",
         explorationKey: batchId,
+        optionCount,
         configRevision: currentShow.config.revision,
         capturedAt: timestamp,
       };
-      const candidates: MediaCandidate[] = Array.from({ length: 3 }, (_, index) => ({
+      const candidates: MediaCandidate[] = Array.from({ length: optionCount }, (_, index) => ({
         id: createId("candidate"),
         mediaKind: currentSlot.mediaKind,
         source: "generated",
@@ -244,7 +250,8 @@ export function useGenerationActions(showId: string) {
             referenceOptions,
           ),
           references: await resolveImageReferences(currentShow, currentSlot, prompt),
-          optionCount: 3,
+          optionCount,
+          totalOptionCount: optionCount,
           canvas: {
             width: currentShow.config.canvas.width,
             height: currentShow.config.canvas.height,

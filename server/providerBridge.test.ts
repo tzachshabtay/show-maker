@@ -58,6 +58,17 @@ describe("visual concept exploration", () => {
     });
   });
 
+  it("describes the configured image batch size without claiming three options", () => {
+    const prompt = composeVisualPrompt(
+      { ...characterRequest, optionCount: 2, totalOptionCount: 2 },
+      1,
+      "A distinct second casting concept.",
+    );
+
+    expect(prompt).toContain("option 2 of 2");
+    expect(prompt).not.toContain("of 3");
+  });
+
   it("keeps each option isolated to its assigned concept", () => {
     const concepts = [
       "CONCEPT_ALPHA: an older, compact captain with a triangular face and cropped silver hair.",
@@ -351,6 +362,17 @@ describe("Seedance 2.5 scene generation", () => {
       expect(prompt).toContain(sceneRequest.prompt);
       expect(prompt).toContain(sceneRequest.referenceText[0]);
     });
+  });
+
+  it("keeps Seedance's one-job request separate from its configured batch size", () => {
+    const prompt = composeSeedancePrompt(
+      { ...sceneRequest, optionCount: 1, totalOptionCount: 2 },
+      1,
+    );
+
+    expect(prompt).toContain("Generation option 2 of 2");
+    expect(prompt).not.toContain("of 1");
+    expect(prompt).not.toContain("of 3");
   });
 
   it("rejects scene durations outside the provider contract", () => {

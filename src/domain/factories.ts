@@ -19,6 +19,7 @@ import type {
   ShowProject,
   Variant,
 } from "./model";
+import { DEFAULT_GENERATION_OPTIONS } from "./generationDefaults";
 
 export const createId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 export const nowIso = () => new Date().toISOString();
@@ -67,6 +68,7 @@ export function createShow(name: string): ShowProject {
     config: {
       revision: 1,
       language: createShowLanguage(),
+      generationDefaults: { ...DEFAULT_GENERATION_OPTIONS },
       stylePrompt: emptyPrompt(),
       styleReferences: [],
       canvas: {
@@ -227,5 +229,5 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
 }
 
 export function createEmptyDocument(): AppDocument {
-  return { schemaVersion: 2, shows: [] };
+  return { schemaVersion: 3, shows: [] };
 }

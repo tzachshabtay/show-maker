@@ -36,6 +36,7 @@ export interface ProviderGenerationRequest {
   referenceText?: string[];
   references?: GenerationReferencePayload[];
   optionCount: number;
+  totalOptionCount: number;
   optionIndex?: number;
   canvas: { width: number; height: number };
   durationSeconds?: number;

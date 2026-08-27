@@ -8,7 +8,12 @@ import {
   Upload,
 } from "lucide-react";
 import { useMemo, useRef } from "react";
-import type { GeneratorSlot, PromptValue, ReferenceOption } from "../domain/model";
+import type {
+  GenerationOptionCount,
+  GeneratorSlot,
+  PromptValue,
+  ReferenceOption,
+} from "../domain/model";
 import { useProviderStatus } from "../state/providers";
 import { MediaPreview } from "./MediaPreview";
 import { Badge, Button } from "./ui";
@@ -26,6 +31,7 @@ interface GeneratorCardProps {
   description: string;
   provider: string;
   slot: GeneratorSlot;
+  optionCount: GenerationOptionCount;
   prompt: PromptValue;
   referenceOptions: ReferenceOption[];
   onGenerate: () => void;
@@ -43,6 +49,7 @@ function GeneratorCardContent({
   description,
   provider,
   slot,
+  optionCount,
   prompt,
   referenceOptions,
   onGenerate,
@@ -55,7 +62,11 @@ function GeneratorCardContent({
   const [viewBatchId, setViewBatchId] = useGeneratorBatchView(slot);
 
   const batch = slot.batches.find((candidate) => candidate.id === viewBatchId) ?? slot.batches.at(-1);
-  const running = slot.batches.some((candidate) => candidate.status === "running" || candidate.status === "queued");
+  const runningBatch = slot.batches.find(
+    (candidate) => candidate.status === "running" || candidate.status === "queued",
+  );
+  const running = Boolean(runningBatch);
+  const activeOptionCount = runningBatch?.candidates.length ?? optionCount;
   const voicePromotionRunning = slot.batches.some((item) =>
     item.candidates.some((candidate) => candidate.provider?.promotionStatus === "saving"),
   );
@@ -105,7 +116,11 @@ function GeneratorCardContent({
             title={effectiveDisabledReason ?? (unresolved ? "Resolve referenced media before generating" : undefined)}
           >
             {running ? <RefreshCw className="spin" size={15} /> : <Sparkles size={15} />}
-            {running ? "Generating 3…" : batch ? "Generate again" : "Generate 3"}
+            {running
+              ? `Generating ${activeOptionCount}…`
+              : batch
+                ? "Generate again"
+                : `Generate ${optionCount}`}
           </Button>
           <Button onClick={() => inputRef.current?.click()}>
             <Upload size={15} /> Upload
@@ -228,7 +243,9 @@ function GeneratorCardContent({
       ) : (
         <div className="generator-card__empty">
           <span>{slot.mediaKind === "voice" ? "Voice options" : `${slot.mediaKind} options`} will appear here.</span>
-          <small>Each generation creates three candidates and keeps its history.</small>
+          <small>
+            Each generation creates {optionCount} candidate{optionCount === 1 ? "" : "s"} and keeps its history.
+          </small>
         </div>
       )}
     </section>

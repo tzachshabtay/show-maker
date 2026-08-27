@@ -16,6 +16,7 @@ import { GeneratorCard } from "../components/GeneratorCard";
 import { PromptEditor } from "../components/PromptEditor";
 import { Badge, Button, ConfirmDialog, EmptyState, Field, TextInput } from "../components/ui";
 import { createDialogueLine, createVariant, nowIso } from "../domain/factories";
+import { generationOptionCount } from "../domain/generationDefaults";
 import {
   getCharacterChoices,
   getReferenceOptions,
@@ -118,6 +119,10 @@ function VariantCollection({
     show,
     scope,
     selected?.generator.mediaKind ?? (parentKind === "music" || parentKind === "soundEffect" ? "audio" : "image"),
+  );
+  const optionCount = generationOptionCount(
+    show.config,
+    selected?.generator.mediaKind ?? baseSlot.mediaKind,
   );
   const baseReady = Boolean(selectedCandidate(baseSlot));
   const article = noun.toLowerCase().startsWith("o") ? "an" : "a";
@@ -225,9 +230,10 @@ function VariantCollection({
             />
             <GeneratorCard
               title={`${noun} options`}
-              description={`Generate three candidates using the selected primary ${baseSlot.mediaKind}.`}
+              description={`Generate ${optionCount} candidate${optionCount === 1 ? "" : "s"} using the selected primary ${baseSlot.mediaKind}.`}
               provider={generatorProvider(show, selected.generator.mediaKind)}
               slot={selected.generator}
+              optionCount={optionCount}
               prompt={selected.prompt}
               referenceOptions={referenceOptions}
               disabledReason={baseReady ? undefined : `Select a primary ${baseSlot.mediaKind} first`}
@@ -278,6 +284,8 @@ export function CharacterEditor({
   const { generate, select, upload } = useGenerationActions(show.id);
   const allReferences = getReferenceOptions(show, scope, "video");
   const voicePreviewLength = show.config.language?.voicePreviewText.trim().length ?? 0;
+  const imageOptionCount = generationOptionCount(show.config, "image");
+  const soundOptionCount = generationOptionCount(show.config, "voice");
 
   return (
     <div className="entity-editor">
@@ -306,9 +314,10 @@ export function CharacterEditor({
       <div className="generator-pair">
         <GeneratorCard
           title="Character sheet"
-          description="Three visual identity options grounded in the show style."
+          description={`${imageOptionCount} visual identity ${imageOptionCount === 1 ? "option" : "options"} grounded in the show style.`}
           provider={show.config.providers.image}
           slot={entity.characterSheet}
+          optionCount={imageOptionCount}
           prompt={entity.notes}
           referenceOptions={allReferences}
           onGenerate={() => generate(entity.characterSheet.id, entity.notes)}
@@ -317,9 +326,10 @@ export function CharacterEditor({
         />
         <GeneratorCard
           title="Character voice"
-          description={`Three reusable ${show.config.language?.code === "he" ? "Hebrew" : "English"} voice identities reading the same audition script.`}
+          description={`${soundOptionCount} reusable ${show.config.language?.code === "he" ? "Hebrew" : "English"} voice ${soundOptionCount === 1 ? "identity" : "identities"} reading the same audition script.`}
           provider={show.config.providers.voice}
           slot={entity.voice}
+          optionCount={soundOptionCount}
           prompt={entity.notes}
           referenceOptions={allReferences}
           onGenerate={() => generate(entity.voice.id, entity.notes)}
@@ -363,6 +373,7 @@ function PlaceOrObjectEditor<T extends Location | ObjectAsset>({
   const { generate, select, upload } = useGenerationActions(show.id);
   const referenceOptions = getReferenceOptions(show, scope, "image");
   const isLocation = entity.kind === "location";
+  const imageOptionCount = generationOptionCount(show.config, "image");
 
   return (
     <div className="entity-editor">
@@ -393,6 +404,7 @@ function PlaceOrObjectEditor<T extends Location | ObjectAsset>({
         description="Choose the canonical image used to ground future variations and scenes."
         provider={show.config.providers.image}
         slot={entity.generator}
+        optionCount={imageOptionCount}
         prompt={entity.prompt}
         referenceOptions={referenceOptions}
         onGenerate={() => generate(entity.generator.id, entity.prompt)}
@@ -448,6 +460,7 @@ export function AudioEditor({
   const { generate, select, upload } = useGenerationActions(show.id);
   const referenceOptions = getReferenceOptions(show, scope, "audio");
   const isMusic = entity.kind === "music";
+  const soundOptionCount = generationOptionCount(show.config, "audio");
 
   return (
     <div className="entity-editor">
@@ -497,9 +510,10 @@ export function AudioEditor({
       </div>
       <GeneratorCard
         title={isMusic ? "Music options" : "Sound options"}
-        description={`Generate three ${entity.durationSeconds}-second candidates.`}
+        description={`Generate ${soundOptionCount} ${entity.durationSeconds}-second candidate${soundOptionCount === 1 ? "" : "s"}.`}
         provider={show.config.providers.voice}
         slot={entity.generator}
+        optionCount={soundOptionCount}
         prompt={entity.prompt}
         referenceOptions={referenceOptions}
         onGenerate={() => generate(entity.generator.id, entity.prompt)}
@@ -542,6 +556,7 @@ function DialogueCard({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const characters = getCharacterChoices(show, scope);
   const referenceOptions = getReferenceOptions(show, scope, "audio");
+  const soundOptionCount = generationOptionCount(show.config, "audio");
   const character = characters.find((candidate) => candidate.id === line.characterId);
   const characterVoice = character ? selectedCandidate(character.voice) : undefined;
   const characterVoiceReady = Boolean(characterVoice?.provider?.voiceId);
@@ -595,9 +610,10 @@ function DialogueCard({
       </div>
       <GeneratorCard
         title="Line readings"
-        description="Generate three performances using the selected character voice."
+        description={`Generate ${soundOptionCount} performance${soundOptionCount === 1 ? "" : "s"} using the selected character voice.`}
         provider={show.config.providers.voice}
         slot={line.generator}
+        optionCount={soundOptionCount}
         prompt={generationPrompt}
         referenceOptions={referenceOptions}
         disabledReason={!character
@@ -635,6 +651,8 @@ export function SceneEditor({
 }) {
   const { generate, select, upload } = useGenerationActions(show.id);
   const referenceOptions = getReferenceOptions(show, scope, "video");
+  const videoOptionCount = generationOptionCount(show.config, "video");
+  const soundOptionCount = generationOptionCount(show.config, "audio");
 
   return (
     <div className="entity-editor">
@@ -680,9 +698,10 @@ export function SceneEditor({
       </div>
       <GeneratorCard
         title="Scene video"
-        description={`Generate three ${entity.durationSeconds}-second video options.${Math.min(show.config.canvas.width, show.config.canvas.height) >= 1400 ? " Seedance uses its 2K tier for this QHD/4K show canvas." : ""}`}
+        description={`Generate ${videoOptionCount} ${entity.durationSeconds}-second video ${videoOptionCount === 1 ? "option" : "options"}.${Math.min(show.config.canvas.width, show.config.canvas.height) >= 1400 ? " Seedance uses its 2K tier for this QHD/4K show canvas." : ""}`}
         provider={show.config.providers.video}
         slot={entity.generator}
+        optionCount={videoOptionCount}
         prompt={entity.prompt}
         referenceOptions={referenceOptions}
         onGenerate={() => generate(entity.generator.id, entity.prompt, referenceOptions)}
@@ -740,7 +759,7 @@ export function SceneEditor({
             compact
             icon={<MessageSquareText size={24} />}
             title="No dialog yet"
-            description="Add ordered lines, assign characters, and choose from three generated performances."
+            description={`Add ordered lines, assign characters, and choose from ${soundOptionCount} generated performance${soundOptionCount === 1 ? "" : "s"}.`}
             action={<Button onClick={() => update((draft) => void draft.dialogueLines.push(createDialogueLine(1)), "Add dialog line")}><Plus size={15} /> Add first line</Button>}
           />
         )}

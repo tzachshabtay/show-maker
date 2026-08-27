@@ -7,9 +7,9 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - First-run empty show library and new-show flow
 - Show deletion with an explicit confirmation and undo support
 - Editable show and episode names
-- Show configuration with style prompt, image references, researched production presets, resolution, frame rate, audio, export, and provider defaults
+- Show configuration with style prompt, image references, per-media generation counts, researched production presets, resolution, frame rate, audio, export, and provider defaults
 - Common and episode-specific libraries for characters, locations, objects, music, sound effects, and scenes
-- Reusable three-candidate generation UI with parallel jobs, selection, regeneration history, and uploads
+- Reusable one-to-three-candidate generation UI with parallel jobs, selection, regeneration history, and uploads
 - Character sheets, voices, and outfit variants
 - Location, object, music, and sound-effect variants
 - Scene video, duration, ordered dialog lines, character assignment, director notes, and line readings
@@ -24,7 +24,7 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - Real ElevenLabs voice design previews, save-on-selection voice identities, dialog speech, music, and sound effects
 - Provider readiness surfaced in the landing page, Settings, and every generator card
 
-Seedance 2.5 scene generation is connected through Seedance2AI. Each request creates three independently directed options, polls their tasks, downloads completed clips immediately, and stores them in the app's local media library.
+Seedance 2.5 scene generation is connected through Seedance2AI. Each Generate action creates the show's configured number of independently directed video options, polls their tasks, downloads completed clips immediately, and stores them in the app's local media library.
 
 ## Run the browser preview
 
@@ -62,7 +62,7 @@ for media references; local reference-media staging is not yet configured, so
 scene `@` references currently contribute their saved project descriptions and
 continuity notes rather than uploading the underlying local files.
 
-OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by three billable image requests; other image generators request three image options directly. ElevenLabs Voice Design produces three auditionable previews; a preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**.
+OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by the configured number of billable image requests; other image generators use the same image-option default. ElevenLabs Voice Design is requested once and Show Maker retains up to the configured number of auditionable previews, so lowering the sound count does not necessarily reduce that provider call's work. A preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**. Image, sound, and video defaults are independently configurable from one to three options per show; video options are separate paid jobs.
 
 ### Production presets
 

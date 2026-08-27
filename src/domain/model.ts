@@ -9,6 +9,7 @@ export const LIBRARY_KINDS = [
 
 export type LibraryKind = (typeof LIBRARY_KINDS)[number];
 export type MediaKind = "image" | "audio" | "video" | "voice";
+export type GenerationOptionCount = 1 | 2 | 3;
 export type GenerationReferenceRole =
   | "style"
   | "character-identity"
@@ -45,6 +46,8 @@ export interface GenerationSnapshot {
   voicePreviewText?: string;
   /** Optional on batches created before schema v2. */
   explorationKey?: string;
+  /** Optional on batches created before schema v3. */
+  optionCount?: GenerationOptionCount;
   configRevision: number;
   capturedAt: string;
 }
@@ -207,9 +210,16 @@ export interface ShowLanguageConfig {
   voicePreviewText: string;
 }
 
+export interface ShowGenerationDefaults {
+  images: GenerationOptionCount;
+  sounds: GenerationOptionCount;
+  videos: GenerationOptionCount;
+}
+
 export interface ShowConfig {
   revision: number;
   language: ShowLanguageConfig;
+  generationDefaults: ShowGenerationDefaults;
   stylePrompt: PromptValue;
   styleReferences: StyleReference[];
   canvas: {
@@ -243,7 +253,7 @@ export interface ShowProject extends BaseEntity {
 }
 
 export interface AppDocument {
-  schemaVersion: 2;
+  schemaVersion: 3;
   shows: ShowProject[];
 }
 

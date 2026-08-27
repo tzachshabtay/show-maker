@@ -1094,7 +1094,7 @@ select:focus {
 .batch-tabs { display: flex; min-height: 34px; align-items: center; gap: 5px; padding: 0 11px; border-bottom: 1px solid var(--line-soft); color: var(--faint); }
 .batch-tabs button { height: 23px; padding: 0 7px; border: 0; border-radius: 5px; background: transparent; color: var(--faint); cursor: pointer; font-size: 8px; }
 .batch-tabs button:hover, .batch-tabs button.is-active { background: rgba(255,255,255,.05); color: var(--text-2); }
-.candidate-grid { display: grid; padding: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.candidate-grid { display: grid; padding: 10px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 9px; }
 .candidate { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: #101314; transition: border-color 150ms ease, box-shadow 150ms ease; }
 .candidate.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(241,166,90,.09); }
 .candidate__preview { height: 145px; overflow: hidden; }

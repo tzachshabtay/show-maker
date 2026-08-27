@@ -10,6 +10,7 @@ import {
 } from "react";
 import { produce, type Draft } from "immer";
 import { removeLegacyCharacterNoteHeadings } from "../domain/characterNotes";
+import { normalizeGenerationDefaults } from "../domain/generationDefaults";
 import type { AppDocument, ShowProject, WorkspaceHistory } from "../domain/model";
 import { createEmptyDocument, createShowLanguage } from "../domain/factories";
 import { forEachGeneratorSlot } from "../domain/queries";
@@ -108,13 +109,16 @@ function recoverInterruptedHistory(history: WorkspaceHistory): WorkspaceHistory 
 export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHistory {
   const migrateDocument = (document: AppDocument) =>
     produce(document, (draft) => {
-      draft.schemaVersion = 2;
+      draft.schemaVersion = 3;
       for (const show of draft.shows) {
         const language = show.config.language;
         const code = language?.code === "he" ? "he" : "en";
         if (!language || typeof language.voicePreviewText !== "string") {
           show.config.language = createShowLanguage(code);
         }
+        show.config.generationDefaults = normalizeGenerationDefaults(
+          show.config.generationDefaults,
+        );
         for (const library of [
           show.common,
           ...show.episodes.map((episode) => episode.library),
@@ -153,7 +157,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       .then((stored) => {
         if (cancelled) return;
         const storedVersion = Number(stored?.present?.schemaVersion);
-        if (stored && (storedVersion === 1 || storedVersion === 2)) {
+        if (stored && (storedVersion === 1 || storedVersion === 2 || storedVersion === 3)) {
           setHistory(migrateWorkspaceHistory(stored));
         }
         setHydrated(true);

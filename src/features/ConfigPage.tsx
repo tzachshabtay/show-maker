@@ -1,9 +1,10 @@
-import { ImagePlus, Info, Languages, SlidersHorizontal, Trash2, Upload } from "lucide-react";
+import { ImagePlus, Info, Languages, SlidersHorizontal, Sparkles, Trash2, Upload } from "lucide-react";
 import { useRef } from "react";
 import { PromptEditor } from "../components/PromptEditor";
 import { StyleReferencePreview } from "../components/MediaPreview";
 import { Badge, Button, Field } from "../components/ui";
 import { createId, createShowLanguage, nowIso } from "../domain/factories";
+import { normalizeGenerationOptionCount } from "../domain/generationDefaults";
 import { getReferenceOptions } from "../domain/references";
 import type { ShowConfig, ShowProject } from "../domain/model";
 import { saveMediaBlob } from "../platform/web/database";
@@ -68,6 +69,8 @@ const PRODUCTION_PRESETS: ProductionPreset[] = [
     export: { container: "mp4", videoCodec: "h264", audioCodec: "aac" },
   },
 ];
+
+const GENERATION_OPTION_COUNTS = [1, 2, 3] as const;
 
 function activePreset(config: ShowConfig) {
   return PRODUCTION_PRESETS.find(
@@ -219,6 +222,50 @@ export function ConfigPage({ show }: { show: ShowProject }) {
             <small>PNG, JPEG, or WebP. You can add several.</small>
           </button>
         )}
+      </section>
+
+      <section className="panel panel--padded">
+        <div className="panel-heading">
+          <span className="panel-heading__icon"><Sparkles size={18} /></span>
+          <div>
+            <h2>Generation defaults</h2>
+            <p>Choose how many alternatives each Generate action creates for this show.</p>
+          </div>
+        </div>
+        <div className="settings-grid">
+          {([
+            ["images", "Image options", "Character sheets, outfits, locations, objects, and their variations."],
+            ["sounds", "Sound options", "Voices, dialog, music, sound effects, and audio variations."],
+            ["videos", "Video options", "Scene clips generated through the configured video provider."],
+          ] as const).map(([key, label, hint]) => (
+            <Field key={key} label={label} hint={hint}>
+              <select
+                aria-label={label}
+                value={show.config.generationDefaults[key]}
+                onChange={(event) =>
+                  updateConfig(
+                    (config) => {
+                      config.generationDefaults[key] = normalizeGenerationOptionCount(
+                        Number(event.target.value),
+                      );
+                    },
+                    `Change ${key} generation default`,
+                  )
+                }
+              >
+                {GENERATION_OPTION_COUNTS.map((count) => (
+                  <option key={count} value={count}>
+                    {count} {count === 1 ? "option" : "options"}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ))}
+        </div>
+        <div className="info-strip">
+          <Info size={15} />
+          Higher counts create more provider jobs and can use more credits. Existing generation batches keep the number of options they were created with.
+        </div>
       </section>
 
       <section className="panel panel--padded">
