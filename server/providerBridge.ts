@@ -4,10 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
 
-const AI_ASSETS_ENV = path.resolve(
-  process.cwd(),
-  "../AI Assets Library/demos/space-invaders/.env",
-);
+const SHOW_MAKER_ENV = path.resolve(process.cwd(), ".env");
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 const MAX_REFERENCE_BYTES = 12 * 1024 * 1024;
 const MAX_REFERENCES = 16;
@@ -58,9 +55,10 @@ interface PromoteVoiceRequest {
   playedNotSelectedVoiceIds?: string[];
 }
 
-interface SharedEnvironment {
+export interface ProviderEnvironment {
   openAiApiKey?: string;
   elevenLabsApiKey?: string;
+  seedanceApiKey?: string;
   openAiImageModel: string;
   openAiConceptModel: string;
   elevenLabsOutputFormat: string;
@@ -117,14 +115,12 @@ function parseEnv(raw: string): Record<string, string> {
   return values;
 }
 
-async function loadSharedEnvironment(): Promise<SharedEnvironment> {
-  const configuredPath = process.env.SHOW_MAKER_SHARED_ENV_PATH;
-  const envPath = configuredPath ? path.resolve(configuredPath) : AI_ASSETS_ENV;
+async function loadProviderEnvironment(): Promise<ProviderEnvironment> {
   let fileValues: Record<string, string> = {};
-  let source = configuredPath ? "Configured shared environment" : "AI Assets Library";
+  let source = "Show Maker .env";
 
   try {
-    fileValues = parseEnv(await readFile(envPath, "utf8"));
+    fileValues = parseEnv(await readFile(SHOW_MAKER_ENV, "utf8"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     source = "Process environment";
@@ -133,6 +129,7 @@ async function loadSharedEnvironment(): Promise<SharedEnvironment> {
   return {
     openAiApiKey: process.env.OPENAI_API_KEY ?? fileValues.OPENAI_API_KEY,
     elevenLabsApiKey: process.env.ELEVENLABS_API_KEY ?? fileValues.ELEVENLABS_API_KEY,
+    seedanceApiKey: process.env.SEEDANCE_API_KEY ?? fileValues.SEEDANCE_API_KEY,
     openAiImageModel:
       process.env.OPENAI_IMAGE_MODEL ?? fileValues.OPENAI_IMAGE_MODEL ?? "gpt-image-2",
     openAiConceptModel:
@@ -147,7 +144,7 @@ async function loadSharedEnvironment(): Promise<SharedEnvironment> {
   };
 }
 
-function providerStatus(environment: SharedEnvironment) {
+export function providerStatus(environment: ProviderEnvironment) {
   return {
     bridge: "ready" as const,
     credentialSource: environment.source,
@@ -166,9 +163,12 @@ function providerStatus(environment: SharedEnvironment) {
       },
       seedance: {
         available: false,
+        credentialDetected: Boolean(environment.seedanceApiKey),
         label: "Seedance",
-        detail: "Scene video generation",
-        model: "Not configured",
+        detail: environment.seedanceApiKey
+          ? "API key detected; scene-video adapter pending"
+          : "Scene video generation",
+        model: environment.seedanceApiKey ? "Key detected" : "Not configured",
       },
     },
   };
@@ -719,7 +719,7 @@ export function parseCharacterConceptResponse(
 }
 
 async function planCharacterConcepts(
-  environment: SharedEnvironment,
+  environment: ProviderEnvironment,
   request: GenerationRequest,
   optionCount: number,
 ): Promise<CharacterConcept[]> {
@@ -850,13 +850,13 @@ function decodeReference(reference: ProviderReference) {
 }
 
 async function generateOpenAiOption(
-  environment: SharedEnvironment,
+  environment: ProviderEnvironment,
   request: GenerationRequest,
   optionIndex: number,
   characterConcept?: CharacterConcept,
 ): Promise<GeneratedOption> {
   if (!environment.openAiApiKey) {
-    throw new HttpError("OpenAI key was not found in the AI Assets Library environment.", 503);
+    throw new HttpError("OpenAI key was not found in Show Maker's local .env file.", 503);
   }
   const references = request.references ?? [];
   if (references.length > MAX_REFERENCES) {
@@ -919,12 +919,12 @@ async function generateOpenAiOption(
 }
 
 async function generateVoiceOptions(
-  environment: SharedEnvironment,
+  environment: ProviderEnvironment,
   request: GenerationRequest,
   optionCount: number,
 ): Promise<GeneratedOption[]> {
   if (!environment.elevenLabsApiKey) {
-    throw new HttpError("ElevenLabs key was not found in the AI Assets Library environment.", 503);
+    throw new HttpError("ElevenLabs key was not found in Show Maker's local .env file.", 503);
   }
   const design = buildVoiceDesignPayload(request);
   const url = new URL("https://api.elevenlabs.io/v1/text-to-voice/design");
@@ -1066,12 +1066,12 @@ async function withMusicLimit<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 async function generateElevenLabsAudioOption(
-  environment: SharedEnvironment,
+  environment: ProviderEnvironment,
   request: GenerationRequest,
   optionIndex: number,
 ): Promise<GeneratedOption> {
   if (!environment.elevenLabsApiKey) {
-    throw new HttpError("ElevenLabs key was not found in the AI Assets Library environment.", 503);
+    throw new HttpError("ElevenLabs key was not found in Show Maker's local .env file.", 503);
   }
   const headers = {
     "Content-Type": "application/json",
@@ -1148,7 +1148,7 @@ function optionError(
 }
 
 async function generateOptions(
-  environment: SharedEnvironment,
+  environment: ProviderEnvironment,
   request: GenerationRequest,
 ): Promise<GeneratedOption[]> {
   const optionCount = normalizeOptionCount(request.optionCount);
@@ -1216,11 +1216,11 @@ async function generateOptions(
 }
 
 async function promoteVoice(
-  environment: SharedEnvironment,
+  environment: ProviderEnvironment,
   request: PromoteVoiceRequest,
 ) {
   if (!environment.elevenLabsApiKey) {
-    throw new HttpError("ElevenLabs key was not found in the AI Assets Library environment.", 503);
+    throw new HttpError("ElevenLabs key was not found in Show Maker's local .env file.", 503);
   }
   const rawDescription = requirePrompt(request.description);
   const description = (
@@ -1271,7 +1271,7 @@ export function providerBridgePlugin(): Plugin {
 
         try {
           assertLocalRequest(request);
-          const environment = await loadSharedEnvironment();
+          const environment = await loadProviderEnvironment();
 
           if (pathname === "/api/providers/status" && request.method === "GET") {
             sendJson(response, 200, providerStatus(environment));

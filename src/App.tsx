@@ -27,7 +27,7 @@ function SettingsModal({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     >
       <div className="settings-modal-grid">
         <section>
-          <div className="settings-modal-heading"><KeyRound size={18} /><div><h3>Provider connections</h3><p>Native credentials will be encrypted outside project files.</p></div></div>
+          <div className="settings-modal-heading"><KeyRound size={18} /><div><h3>Provider connections</h3><p>Credentials stay server-side in Show Maker's gitignored local .env file.</p></div></div>
           <div className="connection-list">
             {connections.map((connection) => (
               <div className={connection.available ? "connection-row is-ready" : "connection-row"} key={connection.label}>
@@ -37,8 +37,14 @@ function SettingsModal({ open, onOpenChange }: { open: boolean; onOpenChange: (o
                   <small>{connection.detail}</small>
                   <small className="connection-row__model">{connection.model}</small>
                 </div>
-                <Badge tone={connection.available ? "good" : loading ? "warn" : "neutral"}>
-                  {connection.available ? "Ready" : loading ? "Checking" : "Not configured"}
+                <Badge tone={connection.available ? "good" : connection.credentialDetected || loading ? "warn" : "neutral"}>
+                  {connection.available
+                    ? "Ready"
+                    : loading
+                      ? "Checking"
+                      : connection.credentialDetected
+                        ? "Key detected"
+                        : "Not configured"}
                 </Badge>
                 <Button size="small" onClick={() => void refresh()} disabled={loading}>
                   <RefreshCw className={loading ? "spin" : undefined} size={13} /> Refresh

@@ -6,6 +6,7 @@ import type {
 
 export interface ProviderConnectionStatus {
   available: boolean;
+  credentialDetected?: boolean;
   label: string;
   detail: string;
   model: string;

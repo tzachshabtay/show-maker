@@ -35,15 +35,30 @@ pnpm dev
 
 Open <http://127.0.0.1:1420>.
 
-### Shared provider credentials
+### Local provider credentials
 
-The local Vite provider bridge reads credentials server-side from:
+The local Vite provider bridge reads credentials server-side from Show Maker's
+gitignored environment file:
 
 ```text
-../AI Assets Library/demos/space-invaders/.env
+.env
 ```
 
-It currently recognizes `OPENAI_API_KEY` and `ELEVENLABS_API_KEY`, with optional `OPENAI_IMAGE_MODEL`, `OPENAI_CONCEPT_MODEL`, and `ELEVENLABS_OUTPUT_FORMAT` overrides. The character casting planner defaults to `gpt-5.4-mini`. Set `SHOW_MAKER_SHARED_ENV_PATH` to point at a different shared environment file. No key is copied into this repository, exposed through a `VITE_*` variable, sent to browser JavaScript, or written into project history.
+For a fresh checkout, start from the committed template:
+
+```bash
+cp .env.example .env
+```
+
+It recognizes `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`, and `SEEDANCE_API_KEY`,
+with optional `OPENAI_IMAGE_MODEL`, `OPENAI_CONCEPT_MODEL`, and
+`ELEVENLABS_OUTPUT_FORMAT` overrides. The character casting planner defaults to
+`gpt-5.4-mini`. The `.env` file is ignored by Git; no key is exposed through a
+`VITE_*` variable, sent to browser JavaScript, or written into project history.
+Seedance key detection is wired into provider settings, while the scene-video
+generation adapter remains the outstanding provider stub. Show Maker's local
+variable name is `SEEDANCE_API_KEY`; the eventual adapter will also need to be
+matched to the service that issued that key.
 
 OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by three billable image requests; other image generators request three image options directly. ElevenLabs Voice Design produces three auditionable previews; a preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**.
 

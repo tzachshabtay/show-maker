@@ -5,6 +5,7 @@ import {
   composeVisualPrompt,
   fallbackCharacterConceptBriefs,
   parseCharacterConceptResponse,
+  providerStatus,
   requestsMusicVocals,
   safeApiMessage,
 } from "./providerBridge";
@@ -270,6 +271,26 @@ describe("provider errors", () => {
   it("falls back when an upstream response has no safe message", () => {
     expect(safeApiMessage("<html>Service unavailable</html>", "Provider unavailable."))
       .toBe("Provider unavailable.");
+  });
+});
+
+describe("local provider credentials", () => {
+  it("detects a Seedance key without reporting the unfinished adapter as ready", () => {
+    const status = providerStatus({
+      seedanceApiKey: "local-test-key",
+      openAiImageModel: "gpt-image-2",
+      openAiConceptModel: "gpt-5.4-mini",
+      elevenLabsOutputFormat: "mp3_44100_128",
+      source: "Show Maker .env",
+    });
+
+    expect(status.credentialSource).toBe("Show Maker .env");
+    expect(status.providers.seedance).toMatchObject({
+      available: false,
+      credentialDetected: true,
+      model: "Key detected",
+    });
+    expect(JSON.stringify(status)).not.toContain("local-test-key");
   });
 });
 
