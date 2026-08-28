@@ -76,9 +76,13 @@ The first referenced generation downloads the reviewed, pinned official
 `cloudflared` v2026.8.2 binary from GitHub into the operating system's Show
 Maker cache. Each supported platform's expected size and SHA-256 digest are
 pinned in source and verified before the binary can run. Parallel
-video options share one tunnel, and each request holds it open until Seedance
-finishes. Staged copies are deleted after the generation batch; closing Show
-Maker also removes the process's temporary directory and stops the tunnel.
+video options share one tunnel. Show Maker waits for Cloudflare's registered
+edge and authoritative DNS record, then verifies every capability URL with the
+same one-byte range request Seedance requires before any paid task is submitted.
+The tunnel process remains warm for 30 minutes so a later generation does not
+repeat Cloudflare's DNS startup delay; released capability URLs stop resolving
+to media immediately. Staged copies are deleted after the generation batch;
+closing Show Maker also removes the process's temporary directory and stops the tunnel.
 Keep Show Maker and the computer awake while a referenced generation runs.
 Quick Tunnels are Cloudflare's free, no-account development/testing service,
 not an SLA-backed production storage service; installing/using `cloudflared`

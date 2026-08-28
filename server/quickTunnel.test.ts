@@ -80,8 +80,10 @@ const installation: CloudflaredInstallation = {
   assetSha256: "a".repeat(64),
 };
 
-const quickTunnelSuccess = (hostname: string) =>
+const quickTunnelBanner = (hostname: string) =>
   `2026-08-28T01:41:10Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |\n2026-08-28T01:41:10Z INF |  https://${hostname}.trycloudflare.com  |\n`;
+const quickTunnelSuccess = (hostname: string) =>
+  `${quickTunnelBanner(hostname)}2026-08-28T01:41:13Z INF Registered tunnel connection connIndex=0 location=dfw06 protocol=http2\n`;
 
 class FakeCloudflared extends EventEmitter {
   readonly stdout = new PassThrough();
@@ -315,6 +317,10 @@ describe("Quick Tunnel lifecycle", () => {
         installation.configPath,
         "--url",
         "http://127.0.0.1:1420",
+        "--protocol",
+        "http2",
+        "--edge-ip-version",
+        "4",
         "--no-autoupdate",
       ],
       expect.objectContaining({ shell: false, windowsHide: true }),
@@ -326,6 +332,30 @@ describe("Quick Tunnel lifecycle", () => {
     expect(child.signals).toEqual(["SIGTERM"]);
     await second.release();
     expect(child.signals).toEqual(["SIGTERM"]);
+  });
+
+  it("waits for an active edge connection after cloudflared prints the hostname", async () => {
+    const child = new FakeCloudflared();
+    const manager = createQuickTunnelManager({
+      ensureBinary: async () => installation,
+      spawnImpl: () => child.asChildProcess(),
+      shutdownTimeoutMs: 50,
+    });
+    let acquired = false;
+    const acquisition = manager.acquire(1420).then((lease) => {
+      acquired = true;
+      return lease;
+    });
+    child.stderr.write(quickTunnelBanner("wait-for-edge"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(acquired).toBe(false);
+
+    child.stderr.write(
+      "2026-08-28T01:41:13Z INF Registered tunnel connection connIndex=0 location=dfw06 protocol=http2\n",
+    );
+    const lease = await acquisition;
+    expect(lease.publicUrl).toBe("https://wait-for-edge.trycloudflare.com");
+    await manager.stop();
   });
 
   it("rejects a different port while startup is already in progress", async () => {

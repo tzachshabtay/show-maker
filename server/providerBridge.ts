@@ -10,7 +10,6 @@ import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { BlockList, isIP } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -22,6 +21,13 @@ import {
   resolveCloudflaredAssetName,
   type QuickTunnelLease,
 } from "./quickTunnel.ts";
+import { isPrivateNetworkAddress } from "./networkSafety.ts";
+import {
+  probeTryCloudflareMedia,
+  waitForTryCloudflareAddresses,
+} from "./tunnelProbe.ts";
+
+export { isPrivateNetworkAddress } from "./networkSafety.ts";
 
 const SHOW_MAKER_ENV = path.resolve(process.cwd(), ".env");
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
@@ -41,9 +47,6 @@ const MIN_REFERENCE_DURATION_SECONDS = 2;
 const MAX_REFERENCE_DURATION_SECONDS = 30;
 const MAX_COMBINED_TIMED_REFERENCE_SECONDS = 30;
 const DEFAULT_STAGING_URL_TTL_SECONDS = 6 * 60 * 60;
-const TUNNEL_PROBE_DEADLINE_MS = 45_000;
-const TUNNEL_PROBE_REQUEST_TIMEOUT_MS = 5_000;
-const TUNNEL_PROBE_RETRY_MS = 500;
 const execFileAsync = promisify(execFile);
 
 type GeneratorPurpose =
@@ -1947,36 +1950,6 @@ async function pollSeedanceTask(
   );
 }
 
-const blockedDownloadNetworks = new BlockList();
-blockedDownloadNetworks.addSubnet("0.0.0.0", 8, "ipv4");
-blockedDownloadNetworks.addSubnet("10.0.0.0", 8, "ipv4");
-blockedDownloadNetworks.addSubnet("100.64.0.0", 10, "ipv4");
-blockedDownloadNetworks.addSubnet("127.0.0.0", 8, "ipv4");
-blockedDownloadNetworks.addSubnet("169.254.0.0", 16, "ipv4");
-blockedDownloadNetworks.addSubnet("172.16.0.0", 12, "ipv4");
-blockedDownloadNetworks.addSubnet("192.0.0.0", 24, "ipv4");
-blockedDownloadNetworks.addSubnet("192.0.2.0", 24, "ipv4");
-blockedDownloadNetworks.addSubnet("192.168.0.0", 16, "ipv4");
-blockedDownloadNetworks.addSubnet("198.18.0.0", 15, "ipv4");
-blockedDownloadNetworks.addSubnet("198.51.100.0", 24, "ipv4");
-blockedDownloadNetworks.addSubnet("203.0.113.0", 24, "ipv4");
-blockedDownloadNetworks.addSubnet("224.0.0.0", 4, "ipv4");
-blockedDownloadNetworks.addSubnet("240.0.0.0", 4, "ipv4");
-blockedDownloadNetworks.addSubnet("::", 128, "ipv6");
-blockedDownloadNetworks.addSubnet("::1", 128, "ipv6");
-blockedDownloadNetworks.addSubnet("100::", 64, "ipv6");
-blockedDownloadNetworks.addSubnet("2001:db8::", 32, "ipv6");
-blockedDownloadNetworks.addSubnet("fc00::", 7, "ipv6");
-blockedDownloadNetworks.addSubnet("fe80::", 10, "ipv6");
-blockedDownloadNetworks.addSubnet("ff00::", 8, "ipv6");
-
-export function isPrivateNetworkAddress(value: string) {
-  const address = value.toLowerCase().replace(/^\[|\]$/g, "").split("%", 1)[0] ?? "";
-  const family = isIP(address);
-  if (!family) return false;
-  return blockedDownloadNetworks.check(address, family === 4 ? "ipv4" : "ipv6");
-}
-
 type HostResolver = (hostname: string) => Promise<Array<{ address: string }>>;
 
 const resolveHostAddresses: HostResolver = async (hostname) =>
@@ -2513,63 +2486,27 @@ async function resolveS3StagedMedia(
   };
 }
 
-async function probeTunnelMedia(mediaUrl: string, signal?: AbortSignal) {
-  let lastError: unknown;
-  const deadline = Date.now() + TUNNEL_PROBE_DEADLINE_MS;
-  while (Date.now() < deadline) {
-    if (signal?.aborted) throw signal.reason;
-    const controller = new AbortController();
-    const abortFromCaller = () => controller.abort(signal?.reason);
-    signal?.addEventListener("abort", abortFromCaller, { once: true });
-    if (signal?.aborted) abortFromCaller();
-    const timeout = setTimeout(
-      () => controller.abort(new DOMException("Tunnel probe timed out.", "TimeoutError")),
-      Math.min(TUNNEL_PROBE_REQUEST_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
+async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal) {
+  if (signal.aborted) throw signal.reason;
+  return await new Promise<T>((resolve, reject) => {
+    const finish = (callback: () => void) => {
+      signal.removeEventListener("abort", onAbort);
+      callback();
+    };
+    const onAbort = () => finish(() => reject(signal.reason));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
     );
-    timeout.unref?.();
-    try {
-      const response = await fetch(mediaUrl, {
-        method: "GET",
-        headers: { Range: "bytes=0-0" },
-        redirect: "error",
-        signal: controller.signal,
-      });
-      const contentRange = response.headers.get("content-range");
-      const acceptsRanges = response.headers.get("accept-ranges")?.toLowerCase();
-      await response.body?.cancel().catch(() => undefined);
-      if (
-        response.status === 206 &&
-        acceptsRanges === "bytes" &&
-        contentRange &&
-        /^bytes 0-0\/\d+$/.test(contentRange)
-      ) {
-        return;
-      }
-      lastError = new Error(`Tunnel probe returned HTTP ${response.status}.`);
-    } catch (error) {
-      lastError = error;
-    } finally {
-      clearTimeout(timeout);
-      signal?.removeEventListener("abort", abortFromCaller);
-    }
+    if (signal.aborted) onAbort();
+  });
+}
 
-    if (Date.now() >= deadline) break;
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => {
-        clearTimeout(timer);
-        reject(signal?.reason);
-      };
-      const timer = setTimeout(() => {
-        signal?.removeEventListener("abort", onAbort);
-        resolve();
-      }, Math.min(TUNNEL_PROBE_RETRY_MS, Math.max(1, deadline - Date.now())));
-      timer.unref?.();
-      if (signal?.aborted) onAbort();
-      else signal?.addEventListener("abort", onAbort, { once: true });
-    });
-  }
-  throw new HttpError(
-    `The automatic reference tunnel could not be reached. No Seedance task was started.${lastError instanceof Error ? ` ${lastError.message}` : ""}`,
+function tunnelReachabilityError(error: unknown) {
+  const detail = error instanceof Error ? ` ${error.message}` : "";
+  return new HttpError(
+    `The automatic reference tunnel could not be reached. No Seedance task was started.${detail}`,
     503,
   );
 }
@@ -2580,9 +2517,27 @@ export function providerBridgePlugin(): Plugin {
   const stagingRuntimes = new Map<string, ReferenceStagingRuntime>();
   const localMediaServer = new LocalMediaServer();
   const quickTunnelManager = createQuickTunnelManager();
+  let cachedTunnelAddresses:
+    | { publicUrl: string; promise: Promise<string[]> }
+    | undefined;
+  const getTunnelAddresses = (publicUrl: string) => {
+    if (cachedTunnelAddresses?.publicUrl === publicUrl) {
+      return cachedTunnelAddresses.promise;
+    }
+    let tracked: Promise<string[]>;
+    tracked = waitForTryCloudflareAddresses(publicUrl).catch((error) => {
+      if (cachedTunnelAddresses?.promise === tracked) {
+        cachedTunnelAddresses = undefined;
+      }
+      throw error;
+    });
+    cachedTunnelAddresses = { publicUrl, promise: tracked };
+    return tracked;
+  };
   let cleanupPromise: Promise<void> | undefined;
   const cleanup = () => {
     cleanupPromise ??= (async () => {
+      cachedTunnelAddresses = undefined;
       stagingRuntimes.forEach((runtime) => runtime.client.destroy());
       await Promise.allSettled([
         quickTunnelManager.stop(),
@@ -2677,6 +2632,21 @@ export function providerBridgePlugin(): Plugin {
                   await localMediaServer.port(),
                 );
               }
+              let tunnelAddresses: string[] | undefined;
+              if (tunnelLease) {
+                try {
+                  tunnelAddresses = await awaitWithAbort(
+                    getTunnelAddresses(tunnelLease.publicUrl),
+                    controller.signal,
+                  );
+                } catch (error) {
+                  if (controller.signal.aborted) throw error;
+                  if (cachedTunnelAddresses?.publicUrl === tunnelLease?.publicUrl) {
+                    cachedTunnelAddresses = undefined;
+                  }
+                  throw tunnelReachabilityError(error);
+                }
+              }
               const mediaReferences = await hydrateGenerationMediaReferences(
                 body.mediaReferences,
                 async (stagingId) => {
@@ -2688,11 +2658,23 @@ export function providerBridgePlugin(): Plugin {
                 },
               );
               if (localReferenceIds.size > 0) {
-                await Promise.all(
-                  mediaReferences
-                    .filter((reference) => localReferenceIds.has(reference.stagingId))
-                    .map((reference) => probeTunnelMedia(reference.mediaUrl as string, controller.signal)),
-                );
+                try {
+                  await Promise.all(
+                    mediaReferences
+                      .filter((reference) => localReferenceIds.has(reference.stagingId))
+                      .map((reference) => probeTryCloudflareMedia(
+                        reference.mediaUrl as string,
+                        tunnelAddresses ?? [],
+                        controller.signal,
+                      )),
+                  );
+                } catch (error) {
+                  if (controller.signal.aborted) throw error;
+                  if (cachedTunnelAddresses?.publicUrl === tunnelLease?.publicUrl) {
+                    cachedTunnelAddresses = undefined;
+                  }
+                  throw tunnelReachabilityError(error);
+                }
               }
               const options = await generateOptions(
                 environment,

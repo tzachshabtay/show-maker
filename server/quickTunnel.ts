@@ -22,7 +22,7 @@ const PINNED_DOWNLOAD_BASE =
   `https://github.com/cloudflare/cloudflared/releases/download/${PINNED_CLOUDFLARED_VERSION}`;
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5_000;
-const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_CLOUDFLARED_ASSET_BYTES = 80 * 1024 * 1024;
 const MAX_EXTRACTED_BINARY_BYTES = 80 * 1024 * 1024;
@@ -657,13 +657,15 @@ function redactStartupOutput(output: string): string {
     .slice(-500);
 }
 
-async function waitForTunnelUrl(
+async function waitForTunnelReady(
   child: ChildProcess,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     let output = "";
+    let publicUrl: string | undefined;
+    let edgeConnected = false;
     let settled = false;
 
     const finish = (error?: Error, url?: string) => {
@@ -680,8 +682,9 @@ async function waitForTunnelUrl(
     };
     const onData = (chunk: Buffer | string) => {
       output = (output + String(chunk)).slice(-MAX_STARTUP_LOG_BYTES);
-      const url = extractTryCloudflareUrl(output);
-      if (url) finish(undefined, url);
+      publicUrl ??= extractTryCloudflareUrl(output);
+      edgeConnected ||= /\bINF Registered tunnel connection\b/.test(output);
+      if (publicUrl && edgeConnected) finish(undefined, publicUrl);
     };
     const onError = (error: Error) =>
       finish(
@@ -907,6 +910,10 @@ export class QuickTunnelManager {
           installation.configPath,
           "--url",
           `http://127.0.0.1:${port}`,
+          "--protocol",
+          "http2",
+          "--edge-ip-version",
+          "4",
           "--no-autoupdate",
         ],
         {
@@ -924,7 +931,7 @@ export class QuickTunnelManager {
     }
 
     try {
-      const publicUrl = await waitForTunnelUrl(
+      const publicUrl = await waitForTunnelReady(
         child,
         this.options.startupTimeoutMs,
         signal,
