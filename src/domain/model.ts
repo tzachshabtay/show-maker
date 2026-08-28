@@ -48,6 +48,8 @@ export interface GenerationSnapshot {
   explorationKey?: string;
   /** Optional on batches created before schema v3. */
   optionCount?: GenerationOptionCount;
+  /** Optional on batches created before Seedance reference-channel configuration. */
+  seedanceChannel?: SeedanceReferenceChannel;
   configRevision: number;
   capturedAt: string;
 }
@@ -216,10 +218,16 @@ export interface ShowGenerationDefaults {
   videos: GenerationOptionCount;
 }
 
+export type SeedanceReferenceChannel = "standard" | "real";
+
 export interface ShowConfig {
   revision: number;
   language: ShowLanguageConfig;
   generationDefaults: ShowGenerationDefaults;
+  seedance: {
+    /** Use `real` whenever an attached image or video contains a real person. */
+    referenceChannel: SeedanceReferenceChannel;
+  };
   stylePrompt: PromptValue;
   styleReferences: StyleReference[];
   canvas: {

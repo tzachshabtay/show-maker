@@ -59,7 +59,18 @@ function SettingsModal({ open, onOpenChange }: { open: boolean; onOpenChange: (o
           <div className="storage-summary">
             <div><span>Structured project data</span><strong>IndexedDB</strong><Badge tone="good"><CheckCircle2 size={11} /> Active</Badge></div>
             <div><span>Uploaded preview media</span><strong>IndexedDB blobs</strong><Badge tone="good"><CheckCircle2 size={11} /> Active</Badge></div>
+            <div>
+              <span>Seedance reference staging</span>
+              <strong>{status?.referenceStaging.label ?? "Private S3/R2 bucket"}</strong>
+              <Badge tone={status?.referenceStaging.available ? "good" : "neutral"}>
+                {status?.referenceStaging.available ? <><CheckCircle2 size={11} /> Ready</> : "Not configured"}
+              </Badge>
+            </div>
             <div><span>Desktop project folder</span><strong>Not mounted</strong><Badge tone="neutral">Native build</Badge></div>
+          </div>
+          <div className="info-strip">
+            <LockKeyhole size={15} />
+            {status?.referenceStaging.detail ?? "Reference files stay local unless a Seedance generation explicitly attaches them."}
           </div>
         </section>
       </div>

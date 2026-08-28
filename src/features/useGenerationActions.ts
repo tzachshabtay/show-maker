@@ -5,6 +5,7 @@ import type {
   MediaCandidate,
   PromptValue,
   ReferenceOption,
+  SeedanceReferenceChannel,
   ShowProject,
 } from "../domain/model";
 import { createId, nowIso } from "../domain/factories";
@@ -16,6 +17,7 @@ import {
 } from "../domain/queries";
 import {
   imageReferenceRole,
+  mediaReferenceRole,
   selectedCandidate,
   stripAttachedReferenceTokens,
 } from "../domain/references";
@@ -23,15 +25,24 @@ import {
   base64ToBlob,
   blobToBase64,
   promoteDesignedVoice,
+  releaseProviderMedia,
   requestProviderGeneration,
+  stageProviderMedia,
   type GenerationReferencePayload,
   type ProviderGenerationOption,
+  type ProviderMediaReference,
 } from "../platform/providers";
 import { loadMediaBlob, saveMediaBlob } from "../platform/web/database";
 import { useWorkspace } from "../state/workspace";
 
 const voicePromotionLocks = new Set<string>();
 const MAX_IMAGE_REFERENCES = 16;
+
+export function seedanceChannelForShow(
+  show: ShowProject,
+): SeedanceReferenceChannel {
+  return show.config.seedance?.referenceChannel === "real" ? "real" : "standard";
+}
 
 function finishBatch(slot: GeneratorSlot, batchId: string) {
   const batch = slot.batches.find((candidate) => candidate.id === batchId);
@@ -97,7 +108,10 @@ async function resolveImageReferences(
   for (const referencedSlot of context?.implicitReferenceSlots ?? []) {
     await addSlotReference(referencedSlot, true);
   }
-  const explicitSlotIds = prompt.referenceIds
+  const explicitSlotIds = [
+    ...show.config.stylePrompt.referenceIds,
+    ...prompt.referenceIds,
+  ]
     .filter((id) => id.startsWith("slot:"))
     .map((id) => id.slice(5));
   for (const referencedSlotId of new Set(explicitSlotIds)) {
@@ -123,6 +137,122 @@ async function resolveImageReferences(
       `This generation has ${references.length} image references; the provider supports at most ${MAX_IMAGE_REFERENCES}. Remove a style or @ reference and try again.`,
     );
   }
+  return references;
+}
+
+interface SeedanceReferenceSource
+  extends Omit<ProviderMediaReference, "stagingId"> {
+  blob: Blob;
+  blobId: string;
+}
+
+function seedanceMediaKind(
+  blob: Blob,
+  slot?: GeneratorSlot,
+): ProviderMediaReference["mediaKind"] | undefined {
+  if (blob.type.startsWith("image/")) return "image";
+  if (blob.type.startsWith("video/")) return "video";
+  if (blob.type.startsWith("audio/")) return "audio";
+  if (slot?.mediaKind === "voice" || slot?.mediaKind === "audio") return "audio";
+  if (slot?.mediaKind === "image" || slot?.mediaKind === "video") {
+    return slot.mediaKind;
+  }
+  return undefined;
+}
+
+function selectedReferenceDescription(
+  candidate: MediaCandidate,
+  referenceOptions: ReferenceOption[],
+) {
+  const sourceDescription = candidate.snapshot
+    ? stripAttachedReferenceTokens(
+        {
+          text: candidate.snapshot.prompt,
+          referenceIds: candidate.snapshot.referenceIds,
+        },
+        referenceOptions,
+      ).trim()
+    : undefined;
+  return [candidate.provider?.conceptBrief, sourceDescription]
+    .filter((value): value is string => Boolean(value?.trim()))
+    .join(" ") || undefined;
+}
+
+async function resolveSeedanceReferenceSources(
+  show: ShowProject,
+  slot: GeneratorSlot,
+  prompt: PromptValue,
+  referenceOptions: ReferenceOption[],
+): Promise<SeedanceReferenceSource[]> {
+  if (slot.purpose !== "scene-video") return [];
+  const context = findGenerationContext(show, slot.id);
+  const references: SeedanceReferenceSource[] = [];
+  const usedBlobIds = new Set<string>();
+
+  const addSlotReference = async (
+    referencedSlot: GeneratorSlot,
+    implicit: boolean,
+  ) => {
+    const candidate = selectedCandidate(referencedSlot);
+    const option = referenceOptions.find(
+      (reference) => reference.id === `slot:${referencedSlot.id}`,
+    );
+    const name = option?.label ?? candidate?.fileName ?? candidate?.label ?? "Media reference";
+    if (!candidate?.blobId) {
+      throw new Error(`${name} is selected but its local media file is unavailable.`);
+    }
+    if (usedBlobIds.has(candidate.blobId)) return;
+    const blob = await loadMediaBlob(candidate.blobId);
+    if (!blob) {
+      throw new Error(`${name} is selected but its local media file could not be loaded.`);
+    }
+    const mediaKind = seedanceMediaKind(blob, referencedSlot);
+    if (!mediaKind) {
+      throw new Error(`${name} is not an image, audio clip, or video supported by Seedance 2.5.`);
+    }
+    references.push({
+      blob,
+      blobId: candidate.blobId,
+      name,
+      mediaKind,
+      role: mediaReferenceRole(slot, referencedSlot, implicit),
+      description: selectedReferenceDescription(candidate, referenceOptions),
+    });
+    usedBlobIds.add(candidate.blobId);
+  };
+
+  for (const referencedSlot of context?.implicitReferenceSlots ?? []) {
+    await addSlotReference(referencedSlot, true);
+  }
+  for (const referenceId of [
+    ...show.config.stylePrompt.referenceIds,
+    ...prompt.referenceIds,
+  ]) {
+    if (!referenceId.startsWith("slot:")) continue;
+    const referencedSlot = findGeneratorSlot(show, referenceId.slice(5));
+    if (referencedSlot) await addSlotReference(referencedSlot, false);
+  }
+
+  for (const styleReference of show.config.styleReferences) {
+    if (!styleReference.blobId) {
+      throw new Error(`${styleReference.name} is configured as a style reference but has no local image.`);
+    }
+    if (usedBlobIds.has(styleReference.blobId)) continue;
+    const blob = await loadMediaBlob(styleReference.blobId);
+    if (!blob || !blob.type.startsWith("image/")) {
+      throw new Error(`${styleReference.name} could not be loaded as a Seedance image reference.`);
+    }
+    references.push({
+      blob,
+      blobId: styleReference.blobId,
+      name: styleReference.name,
+      mediaKind: "image",
+      role: "style",
+      description: "Shared visual style reference for this show.",
+    });
+    usedBlobIds.add(styleReference.blobId);
+  }
+
   return references;
 }
 
@@ -198,6 +328,7 @@ export function useGenerationActions(showId: string) {
         voicePreviewText: currentShow.config.language?.voicePreviewText ?? "",
         explorationKey: batchId,
         optionCount,
+        seedanceChannel: seedanceChannelForShow(currentShow),
         configRevision: currentShow.config.revision,
         capturedAt: timestamp,
       };
@@ -231,10 +362,34 @@ export function useGenerationActions(showId: string) {
         { label: `Generate ${currentSlot.mediaKind} options` },
       );
 
+      const stagedReferenceIds: string[] = [];
       try {
         const voiceCandidate = context?.dialogue?.character
           ? selectedCandidate(context.dialogue.character.voice)
           : undefined;
+        const imageReferences = await resolveImageReferences(
+          currentShow,
+          currentSlot,
+          prompt,
+        );
+        const mediaReferences: ProviderMediaReference[] = [];
+        const seedanceSources = await resolveSeedanceReferenceSources(
+          currentShow,
+          currentSlot,
+          prompt,
+          referenceOptions,
+        );
+        for (const source of seedanceSources) {
+          const staged = await stageProviderMedia(source.blob, source.mediaKind);
+          stagedReferenceIds.push(staged.stagingId);
+          mediaReferences.push({
+            stagingId: staged.stagingId,
+            name: source.name,
+            mediaKind: source.mediaKind,
+            role: source.role,
+            description: source.description,
+          });
+        }
         const providerRequest = {
           purpose: currentSlot.purpose,
           prompt: currentSlot.purpose === "scene-video"
@@ -243,13 +398,23 @@ export function useGenerationActions(showId: string) {
           stylePrompt: currentSlot.purpose === "scene-video"
             ? stripAttachedReferenceTokens(currentShow.config.stylePrompt, referenceOptions)
             : currentShow.config.stylePrompt.text,
-          referenceText: referenceText(
-            currentShow,
-            prompt,
-            context?.implicitReferenceSlots,
-            referenceOptions,
-          ),
-          references: await resolveImageReferences(currentShow, currentSlot, prompt),
+          referenceText: Array.from(new Set([
+            ...referenceText(
+              currentShow,
+              prompt,
+              context?.implicitReferenceSlots,
+              referenceOptions,
+            ),
+            ...referenceText(
+              currentShow,
+              currentShow.config.stylePrompt,
+              [],
+              referenceOptions,
+            ),
+          ])),
+          references: imageReferences,
+          mediaReferences,
+          seedanceChannel: seedanceChannelForShow(currentShow),
           optionCount,
           totalOptionCount: optionCount,
           canvas: {
@@ -370,6 +535,14 @@ export function useGenerationActions(showId: string) {
           });
           finishBatch(slot, batchId);
         });
+      } finally {
+        if (stagedReferenceIds.length) {
+          try {
+            await releaseProviderMedia(stagedReferenceIds);
+          } catch (error) {
+            console.warn("Show Maker could not remove staged Seedance references:", error);
+          }
+        }
       }
     },
     [document.shows, mutate, showId, systemMutate],

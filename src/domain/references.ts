@@ -11,6 +11,13 @@ import type {
   ShowProject,
 } from "./model";
 
+export type GenerationMediaReferenceRole =
+  | GenerationReferenceRole
+  | "location"
+  | "object"
+  | "audio"
+  | "motion";
+
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -38,10 +45,24 @@ export function imageReferenceRole(
   referenced: GeneratorSlot,
   implicit: boolean,
 ): GenerationReferenceRole {
+  if (referenced.purpose === "character-sheet") {
+    if (implicit || target.purpose === "character-sheet" || target.mediaKind === "video") {
+      return "character-identity";
+    }
+  }
   if (implicit) {
-    return referenced.purpose === "character-sheet"
-      ? "character-identity"
-      : "continuity";
+    return "continuity";
+  }
+  if (
+    target.mediaKind === "video" &&
+    (
+      referenced.purpose === "location-image" ||
+      referenced.purpose === "location-variation-image" ||
+      referenced.purpose === "object-image" ||
+      referenced.purpose === "object-variation-image"
+    )
+  ) {
+    return "continuity";
   }
   if (
     target.purpose === "character-sheet" &&
@@ -50,6 +71,43 @@ export function imageReferenceRole(
     return "character-identity";
   }
   return "content";
+}
+
+/**
+ * Maps a selected project asset to the role Seedance should apply to it.
+ * Image-generation roles intentionally remain handled by imageReferenceRole.
+ */
+export function mediaReferenceRole(
+  target: GeneratorSlot,
+  referenced: GeneratorSlot,
+  implicit: boolean,
+): GenerationMediaReferenceRole {
+  if (target.purpose !== "scene-video") {
+    return imageReferenceRole(target, referenced, implicit);
+  }
+
+  switch (referenced.purpose) {
+    case "character-sheet":
+    case "outfit-image":
+      return "character-identity";
+    case "location-image":
+    case "location-variation-image":
+      return "location";
+    case "object-image":
+    case "object-variation-image":
+      return "object";
+    case "character-voice":
+    case "music-audio":
+    case "music-variation-audio":
+    case "sound-effect-audio":
+    case "sound-effect-variation-audio":
+    case "dialogue-audio":
+      return "audio";
+    case "scene-video":
+      return "motion";
+    default:
+      return imageReferenceRole(target, referenced, implicit);
+  }
 }
 
 const kindLabels: Record<LibraryKind, string> = {
@@ -83,7 +141,7 @@ function mediaReference(
     detail: selected ? `Selected ${slot.mediaKind}` : `No ${slot.mediaKind} selected yet`,
     path,
     mediaKind: slot.mediaKind,
-    available: Boolean(selected),
+    available: Boolean(selected?.blobId),
     scope,
     episodeId,
   };

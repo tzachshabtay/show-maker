@@ -1,8 +1,10 @@
 import type {
   GenerationReferenceRole,
   GeneratorPurpose,
+  SeedanceReferenceChannel,
   ShowLanguageCode,
 } from "../domain/model";
+import type { GenerationMediaReferenceRole } from "../domain/references";
 
 export interface ProviderConnectionStatus {
   available: boolean;
@@ -15,6 +17,11 @@ export interface ProviderConnectionStatus {
 export interface ProviderStatus {
   bridge: "ready" | "unavailable";
   credentialSource: string;
+  referenceStaging: {
+    available: boolean;
+    label: string;
+    detail: string;
+  };
   providers: {
     openai: ProviderConnectionStatus;
     elevenlabs: ProviderConnectionStatus;
@@ -29,12 +36,22 @@ export interface GenerationReferencePayload {
   role: GenerationReferenceRole;
 }
 
+export interface ProviderMediaReference {
+  stagingId: string;
+  name: string;
+  mediaKind: "image" | "audio" | "video";
+  role: GenerationMediaReferenceRole;
+  description?: string;
+}
+
 export interface ProviderGenerationRequest {
   purpose: GeneratorPurpose;
   prompt: string;
   stylePrompt?: string;
   referenceText?: string[];
   references?: GenerationReferencePayload[];
+  mediaReferences?: ProviderMediaReference[];
+  seedanceChannel?: SeedanceReferenceChannel;
   optionCount: number;
   totalOptionCount: number;
   optionIndex?: number;
@@ -66,6 +83,11 @@ export interface ProviderGenerationOption {
 const unavailableStatus: ProviderStatus = {
   bridge: "unavailable",
   credentialSource: "Local provider bridge unavailable",
+  referenceStaging: {
+    available: false,
+    label: "Reference staging",
+    detail: "Local provider bridge unavailable",
+  },
   providers: {
     openai: {
       available: false,
@@ -98,16 +120,47 @@ async function responseJson<T>(response: Response): Promise<T> {
   return body;
 }
 
-function providerMutationHeaders() {
+function providerMutationToken() {
   const token = document
     .querySelector<HTMLMetaElement>('meta[name="show-maker-provider-token"]')
     ?.content;
   if (!token) throw new Error("The local provider bridge is not available in this build.");
+  return token;
+}
+
+function providerMutationHeaders() {
   return {
     "Content-Type": "application/json",
     Accept: "application/json",
-    "X-Show-Maker-Provider-Token": token,
+    "X-Show-Maker-Provider-Token": providerMutationToken(),
   };
+}
+
+export async function stageProviderMedia(
+  blob: Blob,
+  mediaKind: ProviderMediaReference["mediaKind"],
+): Promise<{ stagingId: string; durationSeconds?: number }> {
+  const response = await fetchWithTimeout("/api/providers/media/stage", {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": blob.type || "application/octet-stream",
+      "X-Show-Maker-Provider-Token": providerMutationToken(),
+      "X-Show-Maker-Media-Kind": mediaKind,
+    },
+    body: blob,
+  }, 10 * 60_000);
+  return responseJson<{ stagingId: string; durationSeconds?: number }>(response);
+}
+
+export async function releaseProviderMedia(stagingIds: string[]): Promise<void> {
+  if (!stagingIds.length) return;
+  const response = await fetchWithTimeout("/api/providers/media/release", {
+    method: "POST",
+    headers: providerMutationHeaders(),
+    body: JSON.stringify({ stagingIds }),
+  });
+  await responseJson<{ released: number }>(response);
 }
 
 async function fetchWithTimeout(

@@ -69,6 +69,7 @@ export function createShow(name: string): ShowProject {
       revision: 1,
       language: createShowLanguage(),
       generationDefaults: { ...DEFAULT_GENERATION_OPTIONS },
+      seedance: { referenceChannel: "standard" },
       stylePrompt: emptyPrompt(),
       styleReferences: [],
       canvas: {

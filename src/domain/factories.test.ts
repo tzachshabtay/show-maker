@@ -10,6 +10,7 @@ describe("domain factories", () => {
     expect(show.config.language.voicePreviewText.trim().length).toBeGreaterThanOrEqual(100);
     expect(show.config.language.voicePreviewText.trim().length).toBeLessThanOrEqual(1000);
     expect(show.config.generationDefaults).toEqual({ images: 3, sounds: 3, videos: 3 });
+    expect(show.config.seedance).toEqual({ referenceChannel: "standard" });
     expect(show.common.scenes).toEqual([]);
     expect(show.episodeFolders).toEqual([]);
     expect(show.episodes).toEqual([]);

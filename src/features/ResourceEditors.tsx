@@ -653,6 +653,14 @@ export function SceneEditor({
   const referenceOptions = getReferenceOptions(show, scope, "video");
   const videoOptionCount = generationOptionCount(show.config, "video");
   const soundOptionCount = generationOptionCount(show.config, "audio");
+  const attachedReferenceIds = new Set([
+    ...show.config.stylePrompt.referenceIds,
+    ...entity.prompt.referenceIds,
+  ]);
+  const requiresMediaStaging = show.config.styleReferences.length > 0 ||
+    referenceOptions.some(
+      (option) => attachedReferenceIds.has(option.id) && option.mediaKind !== "text",
+    );
 
   return (
     <div className="entity-editor">
@@ -667,7 +675,7 @@ export function SceneEditor({
           value={entity.prompt}
           options={referenceOptions}
           rows={8}
-          hint="Type @ to add continuity context. Until public media staging is configured, Seedance receives saved descriptions—not the underlying local image, audio, or video file."
+          hint="Type @ to attach selected images, audio, or video as Seedance 2.5 reference media. References are validated, staged temporarily, and removed after the generation batch."
           placeholder="Describe characters, location, blocking, action, camera, lighting, pace, and sound context. Use @ to ground the scene…"
           onChange={(value) =>
             update(
@@ -704,6 +712,7 @@ export function SceneEditor({
         optionCount={videoOptionCount}
         prompt={entity.prompt}
         referenceOptions={referenceOptions}
+        requiresMediaStaging={requiresMediaStaging}
         onGenerate={() => generate(entity.generator.id, entity.prompt, referenceOptions)}
         onSelect={(candidateId) => select(entity.generator.id, candidateId)}
         onUpload={(file) => void upload(entity.generator.id, file)}

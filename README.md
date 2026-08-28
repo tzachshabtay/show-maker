@@ -56,11 +56,39 @@ with optional `OPENAI_IMAGE_MODEL`, `OPENAI_CONCEPT_MODEL`, and
 `gpt-5.4-mini`. The `.env` file is ignored by Git; no key is exposed through a
 `VITE_*` variable, sent to browser JavaScript, or written into project history.
 Show Maker's local Seedance2AI variable name is `SEEDANCE_API_KEY`. The adapter
-uses Seedance 2.5 and supports 4–30 second text-to-video scenes at the closest
-supported aspect ratio and resolution. Seedance2AI requires public HTTPS URLs
-for media references; local reference-media staging is not yet configured, so
-scene `@` references currently contribute their saved project descriptions and
-continuity notes rather than uploading the underlying local files.
+uses the separate Seedance 2.5 endpoint and supports 4–30 second text-to-video
+and media-to-video scenes at the closest supported aspect ratio and resolution.
+Selected `@` images, audio, voices, and videos—and the show's style-reference
+images—are sent as ordered Seedance reference media rather than reduced to text.
+
+### Seedance reference-media staging
+
+Seedance2AI accepts reference media only through public HTTPS URLs. Show Maker
+keeps the source files local, uploads each selected reference temporarily to a
+private S3-compatible bucket, and gives Seedance a six-hour presigned read URL.
+The same staged objects are reused across every option in the batch and deleted
+after all jobs settle. Generation stops before spending Seedance credits if
+staging is missing, a local blob cannot be loaded, or a reference violates the
+Seedance 2.5 media contract.
+
+Cloudflare R2 works well for this and includes a free tier. Create a private
+bucket plus an object read/write API token, then set the `MEDIA_STAGING_S3_*`
+values shown in `.env.example`. For R2, the endpoint is
+`https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, the region is `auto`, and path
+style should normally remain `false`. Public bucket access is not required.
+Configure a one-day lifecycle deletion rule for the `show-maker/` prefix as a
+crash-recovery fallback; normal cleanup happens immediately after generation.
+
+Seedance 2.5 reference limits are validated locally: at most 30 images, 10
+videos, and 10 audio clips; images must be at most 30 MB and 300–6000 px per
+side; videos must be H.264/H.265 at 24–60 fps, at most 200 MB, and 2–30 seconds;
+audio must be at most 15 MB and 2–30 seconds; combined reference audio/video
+duration must not exceed 30 seconds. Set **Seedance reference channel** to
+**Real people** in show configuration whenever an attached image or video
+contains a real person; the provider requires that channel for realistic human
+faces. Audio/video validation uses the local `ffprobe` executable and fails
+safely before upload if it is unavailable. See the provider's
+[public API contract](https://www.seedance2ai.io/llms-api.txt).
 
 OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by the configured number of billable image requests; other image generators use the same image-option default. ElevenLabs Voice Design is requested once and Show Maker retains up to the configured number of auditionable previews, so lowering the sound count does not necessarily reduce that provider call's work. A preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**. Image, sound, and video defaults are independently configurable from one to three options per show; video options are separate paid jobs.
 

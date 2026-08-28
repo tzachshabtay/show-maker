@@ -1,9 +1,20 @@
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { BlockList, isIP } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+import { imageSize as readImageSize } from "image-size";
 import type { Plugin } from "vite";
 
 const SHOW_MAKER_ENV = path.resolve(process.cwd(), ".env");
@@ -15,6 +26,16 @@ const SEEDANCE_MODEL = "seedance25";
 const SEEDANCE_POLL_INTERVAL_MS = 10_000;
 const SEEDANCE_POLL_TIMEOUT_MS = 20 * 60 * 1000;
 const MAX_SEEDANCE_VIDEO_BYTES = 128 * 1024 * 1024;
+const SEEDANCE_REFERENCE_LIMITS = {
+  image: { bytes: 30 * 1024 * 1024, count: 30 },
+  video: { bytes: 200 * 1024 * 1024, count: 10 },
+  audio: { bytes: 15 * 1024 * 1024, count: 10 },
+} as const;
+const MIN_REFERENCE_DURATION_SECONDS = 2;
+const MAX_REFERENCE_DURATION_SECONDS = 30;
+const MAX_COMBINED_TIMED_REFERENCE_SECONDS = 30;
+const DEFAULT_STAGING_URL_TTL_SECONDS = 6 * 60 * 60;
+const execFileAsync = promisify(execFile);
 
 type GeneratorPurpose =
   | "character-sheet"
@@ -38,12 +59,27 @@ interface ProviderReference {
   role: "style" | "character-identity" | "continuity" | "content";
 }
 
+export type GenerationMediaKind = "image" | "audio" | "video";
+
+export interface GenerationMediaReference {
+  stagingId: string;
+  name: string;
+  mediaKind: GenerationMediaKind;
+  role: string;
+  description?: string;
+  /** Assigned exclusively by the provider bridge after resolving stagingId. */
+  mediaUrl?: string;
+  /** Assigned exclusively by the provider bridge after validating staged media. */
+  durationSeconds?: number;
+}
+
 export interface GenerationRequest {
   purpose: GeneratorPurpose;
   prompt: string;
   stylePrompt?: string;
   referenceText?: string[];
   references?: ProviderReference[];
+  mediaReferences?: GenerationMediaReference[];
   optionCount?: number;
   totalOptionCount?: number;
   optionIndex?: number;
@@ -53,6 +89,7 @@ export interface GenerationRequest {
   speechText?: string;
   direction?: string;
   languageCode?: "en" | "he";
+  seedanceChannel?: "standard" | "real";
   voicePreviewText?: string;
   explorationKey?: string;
 }
@@ -71,7 +108,46 @@ export interface ProviderEnvironment {
   openAiImageModel: string;
   openAiConceptModel: string;
   elevenLabsOutputFormat: string;
+  referenceStaging?: ReferenceStagingConfiguration;
+  referenceStagingError?: string;
   source: string;
+}
+
+export interface ReferenceStagingConfiguration {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  forcePathStyle: boolean;
+  urlTtlSeconds: number;
+}
+
+interface StagedMediaRecord {
+  stagingId: string;
+  objectKey: string;
+  mediaKind: GenerationMediaKind;
+  mimeType: string;
+  durationSeconds?: number;
+  runtime: ReferenceStagingRuntime;
+}
+
+interface ReferenceStagingRuntime {
+  client: S3Client;
+  config: ReferenceStagingConfiguration;
+}
+
+interface FfprobeStream {
+  codec_type?: string;
+  codec_name?: string;
+  duration?: string;
+  avg_frame_rate?: string;
+  r_frame_rate?: string;
+}
+
+export interface FfprobeMetadata {
+  format?: { duration?: string };
+  streams?: FfprobeStream[];
 }
 
 interface CharacterConcept {
@@ -135,6 +211,58 @@ async function loadProviderEnvironment(): Promise<ProviderEnvironment> {
     source = "Process environment";
   }
 
+  const value = (key: string) => (process.env[key] ?? fileValues[key])?.trim();
+  const endpoint = value("MEDIA_STAGING_S3_ENDPOINT");
+  const bucket = value("MEDIA_STAGING_S3_BUCKET");
+  const accessKeyId = value("MEDIA_STAGING_S3_ACCESS_KEY_ID");
+  const secretAccessKey = value("MEDIA_STAGING_S3_SECRET_ACCESS_KEY");
+  const stagingValues = [endpoint, bucket, accessKeyId, secretAccessKey];
+  const stagingRequested = stagingValues.some(Boolean);
+  const forcePathStyleValue = value("MEDIA_STAGING_S3_FORCE_PATH_STYLE") ?? "false";
+  const ttlValue = value("MEDIA_STAGING_URL_TTL_SECONDS");
+  const urlTtlSeconds = ttlValue === undefined
+    ? DEFAULT_STAGING_URL_TTL_SECONDS
+    : Number(ttlValue);
+  let referenceStaging: ReferenceStagingConfiguration | undefined;
+  let referenceStagingError: string | undefined;
+
+  if (stagingRequested && stagingValues.some((entry) => !entry)) {
+    referenceStagingError =
+      "Reference staging needs endpoint, bucket, access-key ID, and secret-access-key settings.";
+  } else if (stagingRequested && !["true", "false"].includes(forcePathStyleValue)) {
+    referenceStagingError = "MEDIA_STAGING_S3_FORCE_PATH_STYLE must be true or false.";
+  } else if (
+    stagingRequested &&
+    (!Number.isInteger(urlTtlSeconds) || urlTtlSeconds < 60 || urlTtlSeconds > 604_800)
+  ) {
+    referenceStagingError =
+      "MEDIA_STAGING_URL_TTL_SECONDS must be a whole number from 60 to 604800.";
+  } else if (stagingRequested) {
+    try {
+      const endpointUrl = new URL(endpoint as string);
+      if (
+        endpointUrl.protocol !== "https:" ||
+        endpointUrl.username ||
+        endpointUrl.password ||
+        endpointUrl.search ||
+        endpointUrl.hash
+      ) {
+        throw new Error("invalid endpoint");
+      }
+      referenceStaging = {
+        endpoint: endpointUrl.href.replace(/\/$/, ""),
+        region: value("MEDIA_STAGING_S3_REGION") || "auto",
+        bucket: bucket as string,
+        accessKeyId: accessKeyId as string,
+        secretAccessKey: secretAccessKey as string,
+        forcePathStyle: forcePathStyleValue === "true",
+        urlTtlSeconds,
+      };
+    } catch {
+      referenceStagingError = "MEDIA_STAGING_S3_ENDPOINT must be a credential-free HTTPS URL.";
+    }
+  }
+
   return {
     openAiApiKey: process.env.OPENAI_API_KEY ?? fileValues.OPENAI_API_KEY,
     elevenLabsApiKey: process.env.ELEVENLABS_API_KEY ?? fileValues.ELEVENLABS_API_KEY,
@@ -149,6 +277,8 @@ async function loadProviderEnvironment(): Promise<ProviderEnvironment> {
       process.env.ELEVENLABS_OUTPUT_FORMAT ??
       fileValues.ELEVENLABS_OUTPUT_FORMAT ??
       "mp3_44100_128",
+    referenceStaging,
+    referenceStagingError,
     source,
   };
 }
@@ -157,6 +287,13 @@ export function providerStatus(environment: ProviderEnvironment) {
   return {
     bridge: "ready" as const,
     credentialSource: environment.source,
+    referenceStaging: {
+      available: Boolean(environment.referenceStaging),
+      label: "Reference staging",
+      detail: environment.referenceStaging
+        ? "Private S3 reference staging is configured"
+        : environment.referenceStagingError ?? "Private S3 reference staging is not configured",
+    },
     providers: {
       openai: {
         available: Boolean(environment.openAiApiKey),
@@ -197,6 +334,208 @@ async function readJson<T>(request: IncomingMessage): Promise<T> {
   } catch {
     throw new HttpError("Request body must be valid JSON.");
   }
+}
+
+function parseGenerationMediaKind(value: unknown): GenerationMediaKind {
+  if (value === "image" || value === "audio" || value === "video") return value;
+  throw new HttpError(
+    "X-Show-Maker-Media-Kind must be image, audio, or video.",
+  );
+}
+
+function parseMediaContentType(request: IncomingMessage, mediaKind: GenerationMediaKind) {
+  const raw = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
+  if (!raw || !raw.startsWith(`${mediaKind}/`)) {
+    throw new HttpError(`Reference ${mediaKind} uploads need a matching Content-Type header.`);
+  }
+  return raw;
+}
+
+export function validateSeedanceReferenceSize(
+  mediaKind: GenerationMediaKind,
+  byteLength: number,
+) {
+  const limit = SEEDANCE_REFERENCE_LIMITS[mediaKind].bytes;
+  if (!Number.isInteger(byteLength) || byteLength < 1) {
+    throw new HttpError(`Reference ${mediaKind} is empty.`);
+  }
+  if (byteLength > limit) {
+    throw new HttpError(
+      `Seedance 2.5 ${mediaKind} references must be no larger than ${Math.round(limit / 1024 / 1024)} MB.`,
+      413,
+    );
+  }
+}
+
+async function readRawMedia(
+  request: IncomingMessage,
+  mediaKind: GenerationMediaKind,
+) {
+  const limit = SEEDANCE_REFERENCE_LIMITS[mediaKind].bytes;
+  const declaredLength = request.headers["content-length"]
+    ? Number(request.headers["content-length"])
+    : undefined;
+  if (
+    declaredLength !== undefined &&
+    (!Number.isFinite(declaredLength) || declaredLength < 0 || declaredLength > limit)
+  ) {
+    throw new HttpError(
+      `Seedance 2.5 ${mediaKind} references must be no larger than ${Math.round(limit / 1024 / 1024)} MB.`,
+      413,
+    );
+  }
+  const chunks: Buffer[] = [];
+  let byteLength = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    byteLength += bytes.byteLength;
+    if (byteLength > limit) {
+      throw new HttpError(
+        `Seedance 2.5 ${mediaKind} references must be no larger than ${Math.round(limit / 1024 / 1024)} MB.`,
+        413,
+      );
+    }
+    chunks.push(bytes);
+  }
+  validateSeedanceReferenceSize(mediaKind, byteLength);
+  return Buffer.concat(chunks, byteLength);
+}
+
+export function validateSeedanceImageDimensions(width?: number, height?: number) {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    (width as number) < 300 ||
+    (width as number) > 6000 ||
+    (height as number) < 300 ||
+    (height as number) > 6000
+  ) {
+    throw new HttpError(
+      "Seedance 2.5 image references must be between 300 and 6000 pixels on each side.",
+    );
+  }
+  return { width: width as number, height: height as number };
+}
+
+function parseFiniteNumber(value: string | undefined) {
+  const parsed = value === undefined ? Number.NaN : Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function parseFrameRate(value: string | undefined) {
+  if (!value) return undefined;
+  const [numeratorValue, denominatorValue] = value.split("/", 2);
+  const numerator = Number(numeratorValue);
+  const denominator = denominatorValue === undefined ? 1 : Number(denominatorValue);
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) {
+    return undefined;
+  }
+  const framesPerSecond = numerator / denominator;
+  return Number.isFinite(framesPerSecond) && framesPerSecond > 0
+    ? framesPerSecond
+    : undefined;
+}
+
+function mediaDurationSeconds(probe: FfprobeMetadata, stream: FfprobeStream) {
+  return parseFiniteNumber(probe.format?.duration) ?? parseFiniteNumber(stream.duration);
+}
+
+export function validateSeedanceTimedMediaProbe(
+  mediaKind: "audio" | "video",
+  byteLength: number,
+  probe: FfprobeMetadata,
+) {
+  validateSeedanceReferenceSize(mediaKind, byteLength);
+  const stream = probe.streams?.find((candidate) => candidate.codec_type === mediaKind);
+  if (!stream) {
+    throw new HttpError(`The uploaded ${mediaKind} does not contain a readable ${mediaKind} stream.`);
+  }
+  const durationSeconds = mediaDurationSeconds(probe, stream);
+  if (
+    durationSeconds === undefined ||
+    durationSeconds < MIN_REFERENCE_DURATION_SECONDS ||
+    durationSeconds > MAX_REFERENCE_DURATION_SECONDS
+  ) {
+    throw new HttpError(
+      `Seedance 2.5 ${mediaKind} references must be between 2 and 30 seconds long.`,
+    );
+  }
+  if (mediaKind === "video") {
+    const codec = stream.codec_name?.toLowerCase();
+    if (codec !== "h264" && codec !== "hevc" && codec !== "h265") {
+      throw new HttpError("Seedance 2.5 video references must use H.264 or H.265 video.");
+    }
+    const framesPerSecond =
+      parseFrameRate(stream.avg_frame_rate) ?? parseFrameRate(stream.r_frame_rate);
+    if (framesPerSecond === undefined || framesPerSecond < 24 || framesPerSecond > 60) {
+      throw new HttpError(
+        "Seedance 2.5 video references must have a frame rate from 24 to 60 fps.",
+      );
+    }
+  }
+  return durationSeconds;
+}
+
+async function probeTimedMedia(bytes: Buffer, mimeType: string) {
+  const suffix = mimeType.replace(/^[^/]+\//, "").replace(/[^a-z0-9]/gi, "").slice(0, 12);
+  const directory = await mkdtemp(path.join(tmpdir(), "show-maker-reference-"));
+  const filename = path.join(directory, `input.${suffix || "media"}`);
+  try {
+    await writeFile(filename, bytes);
+    let stdout: string;
+    try {
+      ({ stdout } = await execFileAsync(
+        "ffprobe",
+        [
+          "-v",
+          "error",
+          "-show_entries",
+          "format=duration:stream=codec_type,codec_name,duration,avg_frame_rate,r_frame_rate",
+          "-of",
+          "json",
+          filename,
+        ],
+        { timeout: 30_000, maxBuffer: 1024 * 1024, encoding: "utf8" },
+      ));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new HttpError(
+          "ffprobe is required to validate Seedance audio and video references.",
+          503,
+        );
+      }
+      throw new HttpError("The uploaded media could not be read by ffprobe.");
+    }
+    try {
+      return JSON.parse(stdout) as FfprobeMetadata;
+    } catch {
+      throw new HttpError("ffprobe returned invalid reference metadata.");
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function validateStagedMedia(
+  mediaKind: GenerationMediaKind,
+  mimeType: string,
+  bytes: Buffer,
+) {
+  validateSeedanceReferenceSize(mediaKind, bytes.byteLength);
+  if (mediaKind === "image") {
+    let dimensions: ReturnType<typeof readImageSize>;
+    try {
+      dimensions = readImageSize(bytes);
+    } catch {
+      throw new HttpError("The uploaded image format could not be read.");
+    }
+    validateSeedanceImageDimensions(dimensions.width, dimensions.height);
+    return {};
+  }
+  const probe = await probeTimedMedia(bytes, mimeType);
+  return {
+    durationSeconds: validateSeedanceTimedMediaProbe(mediaKind, bytes.byteLength, probe),
+  };
 }
 
 function sendJson(response: ServerResponse, status: number, value: unknown) {
@@ -331,13 +670,172 @@ type SeedanceAspectRatio = "1:1" | "21:9" | "4:3" | "3:4" | "16:9" | "9:16";
 type SeedanceResolution = "720p" | "1080p" | "1080p-plus";
 
 export interface SeedanceVideoPayload {
-  mode: "text-to-video";
-  channel: "standard";
+  mode: "text-to-video" | "media-to-video";
+  channel: "standard" | "real";
   prompt: string;
+  media_urls?: string[];
   aspect_ratio: SeedanceAspectRatio;
   duration: string;
   resolution: SeedanceResolution;
   generate_audio: true;
+}
+
+export interface ResolvedStagingMedia {
+  mediaKind: GenerationMediaKind;
+  mediaUrl: string;
+  durationSeconds?: number;
+}
+
+type StagedMediaResolver = (
+  stagingId: string,
+) => Promise<ResolvedStagingMedia | undefined>;
+
+function normalizedReferenceField(value: unknown, label: string, maxLength: number) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new HttpError(`Every staged media reference needs a ${label}.`);
+  }
+  const normalized = value.trim().replace(/\s+/g, " ");
+  if (normalized.length > maxLength) {
+    throw new HttpError(`Media reference ${label} must be ${maxLength} characters or fewer.`);
+  }
+  return normalized;
+}
+
+function assertHttpsMediaUrl(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new HttpError("Reference staging returned an invalid media URL.", 500);
+  }
+  if (url.protocol !== "https:" || url.username || url.password) {
+    throw new HttpError("Reference staging must provide credential-free HTTPS media URLs.", 500);
+  }
+  return url.href;
+}
+
+export function validateSeedanceMediaReferences(
+  references: GenerationMediaReference[] | undefined,
+) {
+  const resolved = references ?? [];
+  const counts: Record<GenerationMediaKind, number> = { image: 0, audio: 0, video: 0 };
+  let timedDurationSeconds = 0;
+  for (const reference of resolved) {
+    const kind = parseGenerationMediaKind(reference.mediaKind);
+    counts[kind] += 1;
+    if (counts[kind] > SEEDANCE_REFERENCE_LIMITS[kind].count) {
+      throw new HttpError(
+        `Seedance 2.5 accepts at most ${SEEDANCE_REFERENCE_LIMITS[kind].count} ${kind} references per scene.`,
+      );
+    }
+    if (!reference.mediaUrl) {
+      throw new HttpError(
+        `Reference ${reference.name || reference.stagingId || "media"} has not been staged for Seedance.`,
+      );
+    }
+    assertHttpsMediaUrl(reference.mediaUrl);
+    if (kind !== "image") {
+      if (
+        !Number.isFinite(reference.durationSeconds) ||
+        (reference.durationSeconds as number) < MIN_REFERENCE_DURATION_SECONDS ||
+        (reference.durationSeconds as number) > MAX_REFERENCE_DURATION_SECONDS
+      ) {
+        throw new HttpError(`Reference ${reference.name} has invalid duration metadata.`);
+      }
+      timedDurationSeconds += reference.durationSeconds as number;
+    }
+  }
+  if (timedDurationSeconds > MAX_COMBINED_TIMED_REFERENCE_SECONDS) {
+    throw new HttpError(
+      "Seedance 2.5 video and audio references may be at most 30 seconds long in total.",
+    );
+  }
+  return resolved;
+}
+
+export async function hydrateGenerationMediaReferences(
+  references: GenerationMediaReference[] | undefined,
+  resolveStagedMedia: StagedMediaResolver,
+) {
+  if (!references?.length) return [];
+  const hydrated: GenerationMediaReference[] = [];
+  for (const rawReference of references) {
+    const stagingId = normalizedReferenceField(rawReference.stagingId, "staging ID", 128);
+    if (!/^[a-zA-Z0-9_-]+$/.test(stagingId)) {
+      throw new HttpError("A media reference has an invalid staging ID.");
+    }
+    const requestedKind = parseGenerationMediaKind(rawReference.mediaKind);
+    const staged = await resolveStagedMedia(stagingId);
+    if (!staged) {
+      throw new HttpError(
+        `Staged reference ${rawReference.name || stagingId} is missing or has expired. Upload it again.`,
+      );
+    }
+    if (staged.mediaKind !== requestedKind) {
+      throw new HttpError(`Reference ${rawReference.name || stagingId} has the wrong media type.`);
+    }
+    const description = typeof rawReference.description === "string"
+      ? rawReference.description.trim().replace(/\s+/g, " ")
+      : undefined;
+    if (description && description.length > 1000) {
+      throw new HttpError("Media reference descriptions must be 1000 characters or fewer.");
+    }
+    hydrated.push({
+      stagingId,
+      name: normalizedReferenceField(rawReference.name, "name", 200),
+      mediaKind: requestedKind,
+      role: normalizedReferenceField(rawReference.role, "role", 100),
+      description: description || undefined,
+      mediaUrl: assertHttpsMediaUrl(staged.mediaUrl),
+      durationSeconds: staged.durationSeconds,
+    });
+  }
+  return validateSeedanceMediaReferences(hydrated);
+}
+
+function referenceRoleInstruction(reference: GenerationMediaReference) {
+  const role = reference.role.toLowerCase().replace(/[_-]+/g, " ");
+  if (role.includes("character") || role.includes("identity")) {
+    return "Treat it as an identity reference: preserve the character's face, body, costume, and defining visual traits.";
+  }
+  if (role.includes("location") || role.includes("setting")) {
+    return "Treat it as a location reference: preserve the architecture, layout, materials, lighting logic, and defining landmarks.";
+  }
+  if (role.includes("object") || role.includes("prop")) {
+    return "Treat it as an object reference: preserve the object's exact design, proportions, materials, and recognizable details.";
+  }
+  if (role.includes("style")) {
+    return "Treat it as a style reference: match its visual language while preserving the scene brief's content.";
+  }
+  if (role.includes("sound") || role.includes("audio") || role.includes("music")) {
+    return "Treat it as an audio reference: preserve its requested sonic identity, rhythm, texture, or performance cues.";
+  }
+  if (role.includes("motion") || role.includes("scene") || role.includes("video")) {
+    return "Treat it as a motion and continuity reference: preserve the relevant subject design, movement, staging, and temporal cues.";
+  }
+  return `Use it as the scene's ${role} reference and preserve all relevant continuity details.`;
+}
+
+export function composeSeedanceMediaReferenceInstructions(
+  references: GenerationMediaReference[] | undefined,
+) {
+  const resolved = validateSeedanceMediaReferences(references);
+  if (!resolved.length) return undefined;
+  const indexes: Record<GenerationMediaKind, number> = { image: 0, audio: 0, video: 0 };
+  const lines = resolved.map((reference, mediaUrlIndex) => {
+    const kind = reference.mediaKind;
+    indexes[kind] += 1;
+    const label = `${kind[0]?.toUpperCase()}${kind.slice(1)} ${indexes[kind]}`;
+    const description = reference.description
+      ? ` Additional direction: ${reference.description}`
+      : "";
+    return `${label} (media_urls item ${mediaUrlIndex + 1}, “${reference.name}”): ${referenceRoleInstruction(reference)}${description}`;
+  });
+  return [
+    "Seedance media references, listed in the exact same order as media_urls:",
+    ...lines,
+    "Use every listed reference for its stated role. Do not substitute a merely similar character, location, object, sound, or shot.",
+  ].join("\n");
 }
 
 interface SeedanceTask {
@@ -402,6 +900,14 @@ function seedanceDuration(durationSeconds?: number) {
   return String(duration);
 }
 
+function seedanceReferenceChannel(
+  value?: GenerationRequest["seedanceChannel"],
+): SeedanceVideoPayload["channel"] {
+  if (value === undefined || value === "standard") return "standard";
+  if (value === "real") return "real";
+  throw new HttpError("Seedance reference channel must be standard or real.");
+}
+
 const sceneExplorationBriefs = [
   "Grounded coverage: favor clear geography, motivated camera movement, and restrained production-ready staging.",
   "Dynamic coverage: use a visibly different camera path, blocking pattern, and visual rhythm wherever the brief leaves those choices open.",
@@ -414,6 +920,9 @@ export function composeSeedancePrompt(
 ) {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
+  const mediaReferenceInstructions = composeSeedanceMediaReferenceInstructions(
+    request.mediaReferences,
+  );
   const language = request.languageCode === "he" ? "Hebrew (Israel)" : "English";
   const prompt = [
     "Create one continuous, polished television scene clip.",
@@ -422,6 +931,7 @@ export function composeSeedancePrompt(
     references?.length
       ? `Project references and continuity notes:\n${references.join("\n\n")}`
       : undefined,
+    mediaReferenceInstructions,
     `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
     `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
     "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
@@ -446,10 +956,14 @@ export function buildSeedanceVideoPayload(
   request: GenerationRequest,
   optionIndex: number,
 ): SeedanceVideoPayload {
+  const mediaReferences = validateSeedanceMediaReferences(request.mediaReferences);
   return {
-    mode: "text-to-video",
-    channel: "standard",
+    mode: mediaReferences.length ? "media-to-video" : "text-to-video",
+    channel: seedanceReferenceChannel(request.seedanceChannel),
     prompt: composeSeedancePrompt(request, optionIndex),
+    ...(mediaReferences.length
+      ? { media_urls: mediaReferences.map((reference) => reference.mediaUrl as string) }
+      : {}),
     aspect_ratio: seedanceAspectRatio(request.canvas),
     duration: seedanceDuration(request.durationSeconds),
     resolution: seedanceResolution(request.canvas),
@@ -1778,8 +2292,176 @@ async function promoteVoice(
   return { voiceId: body.voice_id };
 }
 
+function requireReferenceStaging(environment: ProviderEnvironment) {
+  if (!environment.referenceStaging) {
+    throw new HttpError(
+      environment.referenceStagingError ??
+        "Private S3 reference staging is not configured in Show Maker's local .env file.",
+      503,
+    );
+  }
+  return environment.referenceStaging;
+}
+
+function stagingRuntimeKey(configuration: ReferenceStagingConfiguration) {
+  return JSON.stringify(configuration);
+}
+
+function createReferenceStagingRuntime(
+  configuration: ReferenceStagingConfiguration,
+): ReferenceStagingRuntime {
+  return {
+    config: configuration,
+    client: new S3Client({
+      endpoint: configuration.endpoint,
+      region: configuration.region,
+      credentials: {
+        accessKeyId: configuration.accessKeyId,
+        secretAccessKey: configuration.secretAccessKey,
+      },
+      forcePathStyle: configuration.forcePathStyle,
+    }),
+  };
+}
+
+function stagedObjectExtension(mimeType: string) {
+  const known: Record<string, string> = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/avif": "avif",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "video/mp4": "mp4",
+    "video/quicktime": "mov",
+    "video/webm": "webm",
+  };
+  return known[mimeType] ?? mimeType.split("/", 2)[1]?.replace(/[^a-z0-9]/gi, "").slice(0, 8) ?? "bin";
+}
+
+async function stageMediaReference(
+  environment: ProviderEnvironment,
+  request: IncomingMessage,
+  stagedMedia: Map<string, StagedMediaRecord>,
+  stagingRuntimes: Map<string, ReferenceStagingRuntime>,
+) {
+  const configuration = requireReferenceStaging(environment);
+  const mediaKind = parseGenerationMediaKind(
+    request.headers["x-show-maker-media-kind"],
+  );
+  const mimeType = parseMediaContentType(request, mediaKind);
+  const bytes = await readRawMedia(request, mediaKind);
+  const metadata = await validateStagedMedia(mediaKind, mimeType, bytes);
+  const runtimeKey = stagingRuntimeKey(configuration);
+  let runtime = stagingRuntimes.get(runtimeKey);
+  if (!runtime) {
+    runtime = createReferenceStagingRuntime(configuration);
+    stagingRuntimes.set(runtimeKey, runtime);
+  }
+  const stagingId = randomBytes(24).toString("base64url");
+  const extension = stagedObjectExtension(mimeType);
+  const objectKey = `show-maker/${stagingId.slice(0, 2)}/${stagingId}.${extension}`;
+  await runtime.client.send(
+    new PutObjectCommand({
+      Bucket: configuration.bucket,
+      Key: objectKey,
+      Body: bytes,
+      ContentLength: bytes.byteLength,
+      ContentType: mimeType,
+      CacheControl: "private, no-store",
+    }),
+  );
+  stagedMedia.set(stagingId, {
+    stagingId,
+    objectKey,
+    mediaKind,
+    mimeType,
+    durationSeconds: metadata.durationSeconds,
+    runtime,
+  });
+  return {
+    stagingId,
+    ...(metadata.durationSeconds === undefined
+      ? {}
+      : { durationSeconds: metadata.durationSeconds }),
+  };
+}
+
+function normalizedStagingIds(value: unknown) {
+  if (!Array.isArray(value) || value.length > 64) {
+    throw new HttpError("stagingIds must be an array of at most 64 IDs.");
+  }
+  const ids = value.map((candidate) => {
+    if (typeof candidate !== "string" || !/^[a-zA-Z0-9_-]{16,128}$/.test(candidate)) {
+      throw new HttpError("stagingIds contains an invalid ID.");
+    }
+    return candidate;
+  });
+  return [...new Set(ids)];
+}
+
+async function releaseMediaReferences(
+  stagingIds: unknown,
+  stagedMedia: Map<string, StagedMediaRecord>,
+) {
+  const ids = normalizedStagingIds(stagingIds);
+  let released = 0;
+  let failed = 0;
+  const results = await Promise.allSettled(ids.map(async (stagingId) => {
+    const record = stagedMedia.get(stagingId);
+    if (!record) return false;
+    await record.runtime.client.send(
+      new DeleteObjectCommand({
+        Bucket: record.runtime.config.bucket,
+        Key: record.objectKey,
+      }),
+    );
+    stagedMedia.delete(stagingId);
+    return true;
+  }));
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      if (result.value) released += 1;
+    } else {
+      failed += 1;
+    }
+  }
+  if (failed) {
+    throw new HttpError(
+      `Show Maker removed ${released} staged reference${released === 1 ? "" : "s"}, but ${failed} could not be deleted. The bucket lifecycle rule will remove the remainder.`,
+      502,
+    );
+  }
+  return { released };
+}
+
+async function resolveStagedMedia(
+  stagingId: string,
+  stagedMedia: Map<string, StagedMediaRecord>,
+): Promise<ResolvedStagingMedia | undefined> {
+  const record = stagedMedia.get(stagingId);
+  if (!record) return undefined;
+  const mediaUrl = await getSignedUrl(
+    record.runtime.client,
+    new GetObjectCommand({
+      Bucket: record.runtime.config.bucket,
+      Key: record.objectKey,
+    }),
+    { expiresIn: record.runtime.config.urlTtlSeconds },
+  );
+  return {
+    mediaKind: record.mediaKind,
+    mediaUrl: assertHttpsMediaUrl(mediaUrl),
+    durationSeconds: record.durationSeconds,
+  };
+}
+
 export function providerBridgePlugin(): Plugin {
   const bridgeToken = randomBytes(32).toString("base64url");
+  const stagedMedia = new Map<string, StagedMediaRecord>();
+  const stagingRuntimes = new Map<string, ReferenceStagingRuntime>();
   return {
     name: "show-maker-provider-bridge",
     transformIndexHtml() {
@@ -1811,6 +2493,32 @@ export function providerBridgePlugin(): Plugin {
             return;
           }
 
+          if (pathname === "/api/providers/media/stage" && request.method === "POST") {
+            assertAuthorizedMutation(request, bridgeToken);
+            sendJson(
+              response,
+              200,
+              await stageMediaReference(
+                environment,
+                request,
+                stagedMedia,
+                stagingRuntimes,
+              ),
+            );
+            return;
+          }
+
+          if (pathname === "/api/providers/media/release" && request.method === "POST") {
+            assertAuthorizedMutation(request, bridgeToken);
+            const body = await readJson<{ stagingIds?: unknown }>(request);
+            sendJson(
+              response,
+              200,
+              await releaseMediaReferences(body.stagingIds, stagedMedia),
+            );
+            return;
+          }
+
           if (pathname === "/api/providers/generate" && request.method === "POST") {
             assertAuthorizedMutation(request, bridgeToken);
             const controller = new AbortController();
@@ -1823,7 +2531,15 @@ export function providerBridgePlugin(): Plugin {
             response.once("close", abortOnDisconnect);
             try {
               const body = await readJson<GenerationRequest>(request);
-              const options = await generateOptions(environment, body, controller.signal);
+              const mediaReferences = await hydrateGenerationMediaReferences(
+                body.mediaReferences,
+                (stagingId) => resolveStagedMedia(stagingId, stagedMedia),
+              );
+              const options = await generateOptions(
+                environment,
+                { ...body, mediaReferences },
+                controller.signal,
+              );
               if (!controller.signal.aborted) sendJson(response, 200, { options });
             } finally {
               request.off("aborted", abortOnDisconnect);
@@ -1846,6 +2562,9 @@ export function providerBridgePlugin(): Plugin {
           const message = error instanceof Error ? error.message : "Provider bridge failed.";
           sendJson(response, status, { error: message });
         }
+      });
+      server.httpServer?.once("close", () => {
+        stagingRuntimes.forEach((runtime) => runtime.client.destroy());
       });
     },
   };

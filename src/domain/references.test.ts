@@ -9,6 +9,7 @@ import type { Character, MediaCandidate, Scene } from "./model";
 import {
   getReferenceOptions,
   imageReferenceRole,
+  mediaReferenceRole,
   stripAttachedReferenceTokens,
 } from "./references";
 
@@ -21,6 +22,7 @@ function selectMockCandidate(character: Character) {
     label: "Option 1",
     createdAt: new Date().toISOString(),
     previewSeed: "sheet",
+    blobId: "blob-sheet",
   };
   character.characterSheet.batches.push({
     id: "batch-sheet",
@@ -97,6 +99,21 @@ describe("reference explorer projection", () => {
     expect(after?.label).toContain("Renamed Lead");
   });
 
+  it("does not offer a selected candidate whose local blob is missing", () => {
+    const show = createShow("Test Show");
+    const character = createEntity("characters", 1) as Character;
+    selectMockCandidate(character);
+    const candidate = character.characterSheet.batches[0]?.candidates[0];
+    if (candidate) candidate.blobId = undefined;
+    show.common.characters.push(character);
+
+    const sheet = getReferenceOptions(show, { type: "common" }, "video").find(
+      (option) => option.stableTargetId === character.characterSheet.id,
+    );
+
+    expect(sheet?.available).toBe(false);
+  });
+
   it("removes only attached inline reference labels from provider text", () => {
     const show = createShow("Test Show");
     const character = createEntity("characters", 1) as Character;
@@ -121,7 +138,7 @@ describe("reference explorer projection", () => {
   });
 });
 
-describe("image reference roles", () => {
+describe("reference roles", () => {
   it("treats an explicit character-sheet reference as content for object and location generation", () => {
     const characterSheet = createGeneratorSlot("character-sheet", "image");
 
@@ -176,5 +193,54 @@ describe("image reference roles", () => {
         true,
       ),
     ).toBe("continuity");
+  });
+
+  it("keeps image-generation roles unchanged", () => {
+    expect(
+      mediaReferenceRole(
+        createGeneratorSlot("location-variation-image", "image"),
+        createGeneratorSlot("location-image", "image"),
+        true,
+      ),
+    ).toBe("continuity");
+  });
+
+  it.each([
+    ["character-sheet", "image", "character-identity"],
+    ["outfit-image", "image", "character-identity"],
+    ["location-image", "image", "location"],
+    ["location-variation-image", "image", "location"],
+    ["object-image", "image", "object"],
+    ["object-variation-image", "image", "object"],
+    ["character-voice", "voice", "audio"],
+    ["music-audio", "audio", "audio"],
+    ["music-variation-audio", "audio", "audio"],
+    ["sound-effect-audio", "audio", "audio"],
+    ["sound-effect-variation-audio", "audio", "audio"],
+    ["dialogue-audio", "audio", "audio"],
+    ["scene-video", "video", "motion"],
+  ] as const)(
+    "maps a %s (%s) scene reference to the %s role",
+    (purpose, mediaKind, expectedRole) => {
+      expect(
+        mediaReferenceRole(
+          createGeneratorSlot("scene-video", "video"),
+          createGeneratorSlot(purpose, mediaKind),
+          false,
+        ),
+      ).toBe(expectedRole);
+    },
+  );
+
+  it("maps character image references for scenes to identity", () => {
+    const scene = createGeneratorSlot("scene-video", "video");
+
+    expect(
+      mediaReferenceRole(
+        scene,
+        createGeneratorSlot("character-sheet", "image"),
+        false,
+      ),
+    ).toBe("character-identity");
   });
 });

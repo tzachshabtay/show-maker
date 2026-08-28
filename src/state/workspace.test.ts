@@ -12,6 +12,7 @@ function legacyDocument(showId: string, name: string): AppDocument {
   show.id = showId;
   delete (show.config as Partial<ShowConfig>).language;
   delete (show.config as Partial<ShowConfig>).generationDefaults;
+  delete (show.config as Partial<ShowConfig>).seedance;
   return {
     schemaVersion: 1,
     shows: [show],
@@ -61,6 +62,9 @@ describe("workspace schema migration", () => {
         sounds: 3,
         videos: 3,
       });
+      expect(document?.shows[0]?.config.seedance).toEqual({
+        referenceChannel: "standard",
+      });
     });
   });
 
@@ -68,6 +72,7 @@ describe("workspace schema migration", () => {
     const validShow = createShow("Valid counts");
     validShow.config.revision = 8;
     validShow.config.generationDefaults = { images: 1, sounds: 2, videos: 3 };
+    validShow.config.seedance.referenceChannel = "real";
     const invalidShow = createShow("Invalid counts");
     invalidShow.config.revision = 5;
     invalidShow.config.generationDefaults = {
@@ -75,6 +80,9 @@ describe("workspace schema migration", () => {
       sounds: 2,
       videos: 4,
     } as unknown as ShowConfig["generationDefaults"];
+    invalidShow.config.seedance = {
+      referenceChannel: "wild",
+    } as unknown as ShowConfig["seedance"];
     const history = {
       past: [],
       present: {
@@ -91,12 +99,14 @@ describe("workspace schema migration", () => {
       sounds: 2,
       videos: 3,
     });
+    expect(migrated.present.shows[0]?.config.seedance.referenceChannel).toBe("real");
     expect(migrated.present.shows[0]?.config.revision).toBe(8);
     expect(migrated.present.shows[1]?.config.generationDefaults).toEqual({
       images: 3,
       sounds: 2,
       videos: 3,
     });
+    expect(migrated.present.shows[1]?.config.seedance.referenceChannel).toBe("standard");
     expect(migrated.present.shows[1]?.config.revision).toBe(5);
     expect(migrateWorkspaceHistory(migrated)).toEqual(migrated);
   });

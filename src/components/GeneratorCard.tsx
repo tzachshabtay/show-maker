@@ -38,6 +38,7 @@ interface GeneratorCardProps {
   onSelect: (candidateId: string) => void;
   onUpload: (file: File) => void;
   disabledReason?: string;
+  requiresMediaStaging?: boolean;
 }
 
 export function GeneratorCard(props: GeneratorCardProps) {
@@ -56,6 +57,7 @@ function GeneratorCardContent({
   onSelect,
   onUpload,
   disabledReason,
+  requiresMediaStaging,
 }: GeneratorCardProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { status: providerStatus, loading: providersLoading } = useProviderStatus();
@@ -89,8 +91,17 @@ function GeneratorCardContent({
       ? "Seedance key was not found in Show Maker's local .env file"
       : `${connection.label} key was not found in Show Maker's local .env file`
     : undefined;
+  const stagingDisabledReason = !providersLoading &&
+    requiresMediaStaging &&
+    providerStatus &&
+    !providerStatus.referenceStaging?.available
+    ? "Configure private S3/R2 reference staging in Show Maker's local .env file"
+    : undefined;
   const promptDisabledReason = !prompt.text.trim() ? "Write a prompt before generating" : undefined;
-  const effectiveDisabledReason = disabledReason ?? providerDisabledReason ?? promptDisabledReason;
+  const effectiveDisabledReason = disabledReason ??
+    providerDisabledReason ??
+    stagingDisabledReason ??
+    promptDisabledReason;
 
   return (
     <section className="generator-card">

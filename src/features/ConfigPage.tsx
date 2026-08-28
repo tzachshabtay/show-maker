@@ -512,6 +512,32 @@ export function ConfigPage({ show }: { show: ShowProject }) {
             </div>
           ))}
         </div>
+        <div className="settings-grid provider-reference-settings">
+          <Field
+            label="Seedance reference channel"
+            hint="Choose Real people whenever any attached image or video contains a real human face."
+          >
+            <select
+              aria-label="Seedance reference channel"
+              value={show.config.seedance?.referenceChannel ?? "standard"}
+              onChange={(event) =>
+                updateConfig(
+                  (config) => {
+                    config.seedance.referenceChannel = event.target.value as "standard" | "real";
+                  },
+                  "Change Seedance reference channel",
+                )
+              }
+            >
+              <option value="standard">Standard · animation / fictional visuals</option>
+              <option value="real">Real people · realistic human references</option>
+            </select>
+          </Field>
+        </div>
+        <div className="info-strip">
+          <Info size={15} />
+          Seedance requires the Real people channel for reference images or videos containing real people. This setting applies to every scene in the show and may affect generation cost.
+        </div>
       </section>
     </div>
   );

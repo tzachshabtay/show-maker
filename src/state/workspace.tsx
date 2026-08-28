@@ -119,6 +119,10 @@ export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHis
         show.config.generationDefaults = normalizeGenerationDefaults(
           show.config.generationDefaults,
         );
+        show.config.seedance = {
+          referenceChannel:
+            show.config.seedance?.referenceChannel === "real" ? "real" : "standard",
+        };
         for (const library of [
           show.common,
           ...show.episodes.map((episode) => episode.library),

@@ -3,10 +3,12 @@ import {
   buildSeedanceVideoPayload,
   buildDialogueSpeechPayload,
   buildVoiceDesignPayload,
+  composeSeedanceMediaReferenceInstructions,
   composeSeedancePrompt,
   composeVisualPrompt,
   fallbackCharacterConceptBriefs,
   generateSeedanceOption,
+  hydrateGenerationMediaReferences,
   isPrivateNetworkAddress,
   parseCharacterConceptResponse,
   providerStatus,
@@ -14,6 +16,10 @@ import {
   safeApiMessage,
   seedanceAspectRatio,
   seedanceResolution,
+  validateSeedanceImageDimensions,
+  validateSeedanceMediaReferences,
+  validateSeedanceReferenceSize,
+  validateSeedanceTimedMediaProbe,
 } from "./providerBridge";
 
 const hebrewAudition =
@@ -298,6 +304,15 @@ describe("local provider credentials", () => {
       openAiImageModel: "gpt-image-2",
       openAiConceptModel: "gpt-5.4-mini",
       elevenLabsOutputFormat: "mp3_44100_128",
+      referenceStaging: {
+        endpoint: "https://s3.example.test",
+        region: "auto",
+        bucket: "show-maker-private",
+        accessKeyId: "private-access-key",
+        secretAccessKey: "private-secret-key",
+        forcePathStyle: false,
+        urlTtlSeconds: 21_600,
+      },
       source: "Show Maker .env",
     });
 
@@ -308,7 +323,14 @@ describe("local provider credentials", () => {
       label: "Seedance2AI",
       model: "Seedance 2.5",
     });
+    expect(status.referenceStaging).toEqual({
+      available: true,
+      label: "Reference staging",
+      detail: "Private S3 reference staging is configured",
+    });
     expect(JSON.stringify(status)).not.toContain("local-test-key");
+    expect(JSON.stringify(status)).not.toContain("private-access-key");
+    expect(JSON.stringify(status)).not.toContain("private-secret-key");
   });
 });
 
@@ -352,6 +374,226 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload).not.toHaveProperty("quality_tier");
     expect(payload).not.toHaveProperty("seed");
     expect(payload).not.toHaveProperty("fixed_lens");
+  });
+
+  it("switches to media-to-video and keeps every staged reference in prompt order", () => {
+    const mediaReferences = [
+      {
+        stagingId: "staged_image_123456",
+        name: "Hero spaceship",
+        mediaKind: "image" as const,
+        role: "location continuity",
+        description: "Keep the hull silhouette and blue engine layout exact.",
+        mediaUrl: "https://private.example.test/ship.png?signature=image",
+      },
+      {
+        stagingId: "staged_audio_123456",
+        name: "Engine signature",
+        mediaKind: "audio" as const,
+        role: "sound effect",
+        mediaUrl: "https://private.example.test/engine.mp3?signature=audio",
+        durationSeconds: 4,
+      },
+      {
+        stagingId: "staged_video_123456",
+        name: "Travel motion",
+        mediaKind: "video" as const,
+        role: "motion reference",
+        description: "Follow this acceleration rhythm without copying its camera crop.",
+        mediaUrl: "https://private.example.test/travel.mp4?signature=video",
+        durationSeconds: 6,
+      },
+    ];
+    const payload = buildSeedanceVideoPayload(
+      { ...sceneRequest, mediaReferences },
+      0,
+    );
+
+    expect(payload.mode).toBe("media-to-video");
+    expect(payload.media_urls).toEqual(mediaReferences.map(({ mediaUrl }) => mediaUrl));
+    expect(payload.prompt.indexOf("Image 1 (media_urls item 1")).toBeLessThan(
+      payload.prompt.indexOf("Audio 1 (media_urls item 2"),
+    );
+    expect(payload.prompt.indexOf("Audio 1 (media_urls item 2")).toBeLessThan(
+      payload.prompt.indexOf("Video 1 (media_urls item 3"),
+    );
+    expect(payload.prompt).toContain("preserve the architecture");
+    expect(payload.prompt).toContain("preserve its requested sonic identity");
+    expect(payload.prompt).toContain("preserve the relevant subject design");
+    expect(payload.prompt).toContain(mediaReferences[0].description);
+  });
+
+  it("uses Seedance's real-person pipeline when the show opts into it", () => {
+    const payload = buildSeedanceVideoPayload(
+      { ...sceneRequest, seedanceChannel: "real" },
+      0,
+    );
+
+    expect(payload.channel).toBe("real");
+  });
+
+  it("keeps text-to-video free of an empty media_urls field", () => {
+    const payload = buildSeedanceVideoPayload(
+      { ...sceneRequest, mediaReferences: [] },
+      0,
+    );
+
+    expect(payload.mode).toBe("text-to-video");
+    expect(payload).not.toHaveProperty("media_urls");
+    expect(composeSeedanceMediaReferenceInstructions([])).toBeUndefined();
+  });
+
+  it("hydrates staging IDs from trusted server records and discards injected URLs", async () => {
+    const hydrated = await hydrateGenerationMediaReferences(
+      [
+        {
+          stagingId: "staged_image_123456",
+          name: "Ship",
+          mediaKind: "image",
+          role: "location reference",
+          mediaUrl: "https://attacker.invalid/injected.png",
+          durationSeconds: 30,
+        },
+      ],
+      async (stagingId) => stagingId === "staged_image_123456"
+        ? {
+            mediaKind: "image",
+            mediaUrl: "https://trusted.example.test/private.png?signed=yes",
+          }
+        : undefined,
+    );
+
+    expect(hydrated).toEqual([
+      {
+        stagingId: "staged_image_123456",
+        name: "Ship",
+        mediaKind: "image",
+        role: "location reference",
+        description: undefined,
+        mediaUrl: "https://trusted.example.test/private.png?signed=yes",
+        durationSeconds: undefined,
+      },
+    ]);
+  });
+
+  it("rejects missing, mismatched, and non-HTTPS staged media", async () => {
+    await expect(
+      hydrateGenerationMediaReferences(
+        [{
+          stagingId: "missing_reference_123",
+          name: "Missing",
+          mediaKind: "image",
+          role: "content",
+        }],
+        async () => undefined,
+      ),
+    ).rejects.toThrow("missing or has expired");
+    await expect(
+      hydrateGenerationMediaReferences(
+        [{
+          stagingId: "wrong_kind_123456",
+          name: "Wrong kind",
+          mediaKind: "video",
+          role: "content",
+        }],
+        async () => ({
+          mediaKind: "audio",
+          mediaUrl: "https://trusted.example.test/audio.mp3?signed=yes",
+          durationSeconds: 4,
+        }),
+      ),
+    ).rejects.toThrow("wrong media type");
+    await expect(
+      hydrateGenerationMediaReferences(
+        [{
+          stagingId: "http_reference_1234",
+          name: "HTTP",
+          mediaKind: "image",
+          role: "content",
+        }],
+        async () => ({
+          mediaKind: "image",
+          mediaUrl: "http://private.example.test/image.png",
+        }),
+      ),
+    ).rejects.toThrow("HTTPS");
+  });
+
+  it("enforces Seedance media counts and the combined timed-reference budget", () => {
+    const images = Array.from({ length: 31 }, (_, index) => ({
+      stagingId: `staged_image_${index}`,
+      name: `Image ${index}`,
+      mediaKind: "image" as const,
+      role: "content",
+      mediaUrl: `https://private.example.test/image-${index}.png?signed=yes`,
+    }));
+    expect(() => validateSeedanceMediaReferences(images)).toThrow("at most 30 image");
+
+    for (const mediaKind of ["video", "audio"] as const) {
+      const references = Array.from({ length: 11 }, (_, index) => ({
+        stagingId: `staged_${mediaKind}_${index}`,
+        name: `${mediaKind} ${index}`,
+        mediaKind,
+        role: "content",
+        mediaUrl: `https://private.example.test/${mediaKind}-${index}?signed=yes`,
+        durationSeconds: 2,
+      }));
+      expect(() => validateSeedanceMediaReferences(references)).toThrow(
+        `at most 10 ${mediaKind}`,
+      );
+    }
+
+    expect(() => validateSeedanceMediaReferences([
+      {
+        stagingId: "staged_audio_budget",
+        name: "Long score",
+        mediaKind: "audio",
+        role: "music",
+        mediaUrl: "https://private.example.test/score.mp3?signed=yes",
+        durationSeconds: 16,
+      },
+      {
+        stagingId: "staged_video_budget",
+        name: "Long motion",
+        mediaKind: "video",
+        role: "motion",
+        mediaUrl: "https://private.example.test/motion.mp4?signed=yes",
+        durationSeconds: 15,
+      },
+    ])).toThrow("at most 30 seconds long in total");
+  });
+
+  it("validates staged image, video, and audio metadata before upload", () => {
+    expect(validateSeedanceImageDimensions(300, 6000)).toEqual({ width: 300, height: 6000 });
+    expect(() => validateSeedanceImageDimensions(299, 1000)).toThrow("300 and 6000");
+    expect(() => validateSeedanceImageDimensions(1000, 6001)).toThrow("300 and 6000");
+
+    expect(validateSeedanceTimedMediaProbe("video", 1024, {
+      format: { duration: "8.5" },
+      streams: [{
+        codec_type: "video",
+        codec_name: "h264",
+        avg_frame_rate: "30000/1000",
+      }],
+    })).toBe(8.5);
+    expect(validateSeedanceTimedMediaProbe("audio", 1024, {
+      streams: [{ codec_type: "audio", duration: "2" }],
+    })).toBe(2);
+    expect(() => validateSeedanceTimedMediaProbe("video", 1024, {
+      format: { duration: "8" },
+      streams: [{ codec_type: "video", codec_name: "vp9", avg_frame_rate: "30/1" }],
+    })).toThrow("H.264 or H.265");
+    expect(() => validateSeedanceTimedMediaProbe("video", 1024, {
+      format: { duration: "8" },
+      streams: [{ codec_type: "video", codec_name: "hevc", avg_frame_rate: "23/1" }],
+    })).toThrow("24 to 60 fps");
+    expect(() => validateSeedanceTimedMediaProbe("audio", 1024, {
+      format: { duration: "31" },
+      streams: [{ codec_type: "audio" }],
+    })).toThrow("2 and 30 seconds");
+    expect(() => validateSeedanceReferenceSize("audio", 15 * 1024 * 1024 + 1)).toThrow(
+      "15 MB",
+    );
   });
 
   it("gives the three clips distinct direction while preserving the scene", () => {
