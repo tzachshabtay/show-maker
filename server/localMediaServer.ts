@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { seedanceReferenceExtension } from "./mediaFormats.ts";
 
 export type LocalMediaKind = "image" | "audio" | "video";
 
@@ -117,13 +118,17 @@ export class LocalMediaServer {
     mimeType: string,
     durationSeconds?: number,
   ) {
+    const extension = seedanceReferenceExtension(mimeType, mediaKind);
+    if (!extension) {
+      throw new Error(`Unsupported ${mediaKind} reference Content-Type: ${mimeType}.`);
+    }
     await this.ensureStarted();
     if (!this.directory) throw new Error("Local reference server did not initialize storage.");
 
     const stagingId = randomBytes(24).toString("base64url");
     const accessToken = randomBytes(32).toString("base64url");
     const filePath = path.join(this.directory, stagingId);
-    const publicPath = `/show-maker-reference/${accessToken}`;
+    const publicPath = `/show-maker-reference/${accessToken}.${extension}`;
     try {
       await writeFile(filePath, bytes, { mode: 0o600, flag: "wx" });
     } catch (error) {

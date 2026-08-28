@@ -18,7 +18,7 @@ vi.mock("node:https", () => ({ request: httpsRequestMock }));
 
 const publicTunnelUrl = "https://fresh-tunnel.trycloudflare.com/";
 const mediaToken = "A".repeat(43);
-const mediaUrl = `https://fresh-tunnel.trycloudflare.com/show-maker-reference/${mediaToken}`;
+const mediaUrl = `https://fresh-tunnel.trycloudflare.com/show-maker-reference/${mediaToken}.webp`;
 const publicAddress = "104.16.230.132";
 type RequestRange = NonNullable<TunnelRangeDependencies["requestRange"]>;
 
@@ -171,7 +171,7 @@ describe("Quick Tunnel byte-range readiness", () => {
     expect(response.listenerCount("error")).toBe(0);
   });
 
-  it("accepts a strict one-byte Range response", async () => {
+  it("accepts a .webp capability URL with a strict one-byte Range response", async () => {
     const requestRange = vi.fn<RequestRange>(async () => validRangeResponse());
 
     await expect(probeTryCloudflareMedia(
@@ -216,11 +216,14 @@ describe("Quick Tunnel byte-range readiness", () => {
   );
 
   it.each([
-    "http://fresh-tunnel.trycloudflare.com/show-maker-reference/" + mediaToken,
-    "https://fresh-tunnel.trycloudflare.com/show-maker-reference/short",
-    "https://fresh-tunnel.trycloudflare.com/other/" + mediaToken,
-    "https://fresh-tunnel.trycloudflare.com/show-maker-reference/" + mediaToken + "?download=1",
-    "https://fresh-tunnel.trycloudflare.com.evil.example/show-maker-reference/" + mediaToken,
+    "http://fresh-tunnel.trycloudflare.com/show-maker-reference/" + mediaToken + ".webp",
+    "https://fresh-tunnel.trycloudflare.com/show-maker-reference/short.webp",
+    "https://fresh-tunnel.trycloudflare.com/other/" + mediaToken + ".webp",
+    "https://fresh-tunnel.trycloudflare.com/show-maker-reference/" + mediaToken,
+    "https://fresh-tunnel.trycloudflare.com/show-maker-reference/" + mediaToken + ".webp.png",
+    "https://fresh-tunnel.trycloudflare.com/show-maker-reference/" + mediaToken + ".exe",
+    "https://fresh-tunnel.trycloudflare.com/show-maker-reference/" + mediaToken + ".webp?download=1",
+    "https://fresh-tunnel.trycloudflare.com.evil.example/show-maker-reference/" + mediaToken + ".webp",
   ])("rejects an unsafe media URL before opening a request: %s", async (url) => {
     const requestRange = vi.fn(async () => validRangeResponse());
 

@@ -69,6 +69,10 @@ describe("local Seedance reference server", () => {
     );
     const port = await server.port();
 
+    expect(record.publicPath).toMatch(
+      /^\/show-maker-reference\/[A-Za-z0-9_-]{43}\.mp4$/,
+    );
+
     const full = await request(port, record.publicPath);
     expect(full.status).toBe(200);
     expect(full.body.toString()).toBe("0123456789");
@@ -86,6 +90,8 @@ describe("local Seedance reference server", () => {
     expect(head.headers["content-length"]).toBe("10");
 
     expect((await request(port, "/show-maker-reference/not-the-token")).status).toBe(404);
+    expect((await request(port, record.publicPath.replace(/\.mp4$/, ""))).status).toBe(404);
+    expect((await request(port, record.publicPath.replace(/\.mp4$/, ".webp"))).status).toBe(404);
     expect((await request(port, record.publicPath, { method: "POST" })).status).toBe(405);
   });
 
@@ -107,10 +113,12 @@ describe("local Seedance reference server", () => {
   it("builds HTTPS URLs without exposing the internal staging ID", async () => {
     const server = new LocalMediaServer();
     servers.push(server);
-    const record = await server.stage(Buffer.from("image"), "image", "image/png");
+    const record = await server.stage(Buffer.from("image"), "image", "image/webp");
     const resolved = server.resolve(record.stagingId, "https://random.trycloudflare.com");
 
-    expect(resolved?.mediaUrl).toMatch(/^https:\/\/random\.trycloudflare\.com\/show-maker-reference\/[A-Za-z0-9_-]{40,}$/);
+    expect(resolved?.mediaUrl).toMatch(
+      /^https:\/\/random\.trycloudflare\.com\/show-maker-reference\/[A-Za-z0-9_-]{43}\.webp$/,
+    );
     expect(resolved?.mediaUrl).not.toContain(record.stagingId);
     expect(() => server.resolve(record.stagingId, "http://example.test")).toThrow("safe HTTPS");
   });

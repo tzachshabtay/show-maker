@@ -17,6 +17,11 @@ import { imageSize as readImageSize } from "image-size";
 import type { Plugin } from "vite";
 import { LocalMediaServer } from "./localMediaServer.ts";
 import {
+  seedanceReferenceExtension,
+  seedanceReferenceFormat,
+  seedanceReferenceFormatLabel,
+} from "./mediaFormats.ts";
+import {
   createQuickTunnelManager,
   resolveCloudflaredAssetName,
   type QuickTunnelLease,
@@ -382,8 +387,11 @@ function parseGenerationMediaKind(value: unknown): GenerationMediaKind {
 
 function parseMediaContentType(request: IncomingMessage, mediaKind: GenerationMediaKind) {
   const raw = request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
-  if (!raw || !raw.startsWith(`${mediaKind}/`)) {
-    throw new HttpError(`Reference ${mediaKind} uploads need a matching Content-Type header.`);
+  const format = raw ? seedanceReferenceFormat(raw) : undefined;
+  if (!raw || format?.mediaKind !== mediaKind) {
+    throw new HttpError(
+      `Seedance 2.5 ${mediaKind} references must use ${seedanceReferenceFormatLabel(mediaKind)}.`,
+    );
   }
   return raw;
 }
@@ -2320,23 +2328,6 @@ function createReferenceStagingRuntime(
   };
 }
 
-function stagedObjectExtension(mimeType: string) {
-  const known: Record<string, string> = {
-    "image/jpeg": "jpg",
-    "image/png": "png",
-    "image/webp": "webp",
-    "image/avif": "avif",
-    "audio/mpeg": "mp3",
-    "audio/mp4": "m4a",
-    "audio/wav": "wav",
-    "audio/x-wav": "wav",
-    "video/mp4": "mp4",
-    "video/quicktime": "mov",
-    "video/webm": "webm",
-  };
-  return known[mimeType] ?? mimeType.split("/", 2)[1]?.replace(/[^a-z0-9]/gi, "").slice(0, 8) ?? "bin";
-}
-
 async function stageMediaReference(
   environment: ProviderEnvironment,
   request: IncomingMessage,
@@ -2375,7 +2366,10 @@ async function stageMediaReference(
     stagingRuntimes.set(runtimeKey, runtime);
   }
   const stagingId = randomBytes(24).toString("base64url");
-  const extension = stagedObjectExtension(mimeType);
+  const extension = seedanceReferenceExtension(mimeType, mediaKind);
+  if (!extension) {
+    throw new HttpError(`Seedance 2.5 rejected the ${mediaKind} reference format.`);
+  }
   const objectKey = `show-maker/${stagingId.slice(0, 2)}/${stagingId}.${extension}`;
   await runtime.client.send(
     new PutObjectCommand({

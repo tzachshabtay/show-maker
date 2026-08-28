@@ -1,6 +1,7 @@
 import { Resolver } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
+import { isSeedanceReferenceExtension } from "./mediaFormats.ts";
 import { isPublicIpAddress } from "./networkSafety.ts";
 
 const QUICK_TUNNEL_ZONE = "trycloudflare.com";
@@ -96,8 +97,13 @@ function parseQuickTunnelUrl(value: string, requireMediaPath: boolean) {
     /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com$/.test(hostname) &&
     hostname !== "api.trycloudflare.com" &&
     hostname !== "www.trycloudflare.com";
+  const mediaPath = requireMediaPath
+    ? /^\/show-maker-reference\/[A-Za-z0-9_-]{43}\.([a-z0-9]{1,8})$/.exec(
+        url.pathname,
+      )
+    : undefined;
   const validPath = requireMediaPath
-    ? /^\/show-maker-reference\/[A-Za-z0-9_-]{43}$/.test(url.pathname)
+    ? Boolean(mediaPath?.[1] && isSeedanceReferenceExtension(mediaPath[1]))
     : url.pathname === "/";
   if (
     url.protocol !== "https:" ||

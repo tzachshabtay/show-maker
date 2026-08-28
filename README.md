@@ -69,7 +69,8 @@ environment settings. Selected references are copied to a process-owned local
 temporary directory and served by a media-only server bound to `127.0.0.1`.
 When a referenced scene is generated, Show Maker opens an ephemeral Cloudflare
 Quick Tunnel to that server and gives Seedance unguessable HTTPS capability
-URLs. Only `GET`/`HEAD` media reads and byte ranges are exposed—the app, local
+URLs with provider-recognized media suffixes such as `.webp`, `.mp3`, and
+`.mp4`. Only `GET`/`HEAD` media reads and byte ranges are exposed—the app, local
 provider API, credentials, filenames, and project database are never tunneled.
 
 The first referenced generation downloads the reviewed, pinned official
