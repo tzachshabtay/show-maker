@@ -345,7 +345,11 @@ export async function requestTunnelRange(
     };
     const request = httpsRequest(safeMediaUrl, {
       method: "GET",
-      headers: { Range: "bytes=0-0", Connection: "close" },
+      headers: {
+        Range: "bytes=0-0",
+        Connection: "close",
+        "X-Show-Maker-Probe": "1",
+      },
       agent: false,
       family: 4,
       servername: safeMediaUrl.hostname,

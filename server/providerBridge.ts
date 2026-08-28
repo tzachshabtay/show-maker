@@ -2670,11 +2670,29 @@ export function providerBridgePlugin(): Plugin {
                   throw tunnelReachabilityError(error);
                 }
               }
-              const options = await generateOptions(
-                environment,
-                { ...body, mediaReferences },
-                controller.signal,
-              );
+              let options: GeneratedOption[];
+              try {
+                options = await generateOptions(
+                  environment,
+                  { ...body, mediaReferences },
+                  controller.signal,
+                );
+              } catch (error) {
+                if (localReferenceIds.size > 0) {
+                  console.info(
+                    `[Show Maker] Reference fetch diagnostics: ${localMediaServer.accessSummary(localReferenceIds)}`,
+                  );
+                }
+                throw error;
+              }
+              if (
+                localReferenceIds.size > 0 &&
+                options.some((option) => option.error)
+              ) {
+                console.info(
+                  `[Show Maker] Reference fetch diagnostics: ${localMediaServer.accessSummary(localReferenceIds)}`,
+                );
+              }
               if (!controller.signal.aborted) sendJson(response, 200, { options });
             } finally {
               await tunnelLease?.release().catch(() => undefined);

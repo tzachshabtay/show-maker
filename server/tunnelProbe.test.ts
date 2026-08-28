@@ -169,6 +169,12 @@ describe("Quick Tunnel byte-range readiness", () => {
 
     expect(response.destroy).toHaveBeenCalledOnce();
     expect(response.listenerCount("error")).toBe(0);
+    expect(httpsRequestMock.mock.calls[0]?.[1]).toMatchObject({
+      headers: {
+        Range: "bytes=0-0",
+        "X-Show-Maker-Probe": "1",
+      },
+    });
   });
 
   it("accepts a .webp capability URL with a strict one-byte Range response", async () => {

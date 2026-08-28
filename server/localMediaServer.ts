@@ -19,6 +19,15 @@ export interface LocalMediaRecord {
   expiresAt: number;
   activeReaders: number;
   pendingDelete: boolean;
+  accessEvents: LocalMediaAccessEvent[];
+}
+
+export interface LocalMediaAccessEvent {
+  source: "probe" | "unmarked";
+  method: "GET" | "HEAD";
+  range: string;
+  status: 200 | 206 | 416;
+  outcome: "pending" | "completed" | "aborted";
 }
 
 export interface LocalMediaServerOptions {
@@ -112,6 +121,29 @@ export class LocalMediaServer {
     return this.recordsById.has(stagingId);
   }
 
+  accessSummary(stagingIds: Iterable<string>) {
+    const records = [...stagingIds]
+      .map((stagingId) => this.recordsById.get(stagingId))
+      .filter((record): record is LocalMediaRecord => Boolean(record));
+    const events = records.flatMap((record) => record.accessEvents);
+    const summarize = (source: LocalMediaAccessEvent["source"]) => {
+      const matching = events.filter((event) => event.source === source);
+      if (!matching.length) return `${source} requests: 0`;
+      const shapes = new Map<string, number>();
+      for (const event of matching) {
+        const shape = `${event.method} ${event.range} -> ${event.status} ${event.outcome}`;
+        shapes.set(shape, (shapes.get(shape) ?? 0) + 1);
+      }
+      return `${source} requests: ${matching.length} (${[...shapes]
+        .map(([shape, count]) => `${shape} x${count}`)
+        .join(", ")})`;
+    };
+    const formats = records
+      .map((record) => `${record.mediaKind}/${record.mimeType}/${record.byteLength} bytes`)
+      .join(", ");
+    return `${formats || "no active records"}; ${summarize("probe")}; ${summarize("unmarked")}`;
+  }
+
   async stage(
     bytes: Buffer,
     mediaKind: LocalMediaKind,
@@ -146,6 +178,7 @@ export class LocalMediaServer {
       expiresAt: Date.now() + this.recordTtlMs,
       activeReaders: 0,
       pendingDelete: false,
+      accessEvents: [],
     };
     this.recordsById.set(stagingId, record);
     this.recordsByPath.set(publicPath, record);
@@ -313,11 +346,35 @@ export class LocalMediaServer {
     }
 
     const rawRange = request.headers.range;
+    const rangeHeader = Array.isArray(rawRange) ? rawRange[0] : rawRange;
     const range = parseSingleByteRange(
-      Array.isArray(rawRange) ? rawRange[0] : rawRange,
+      rangeHeader,
       record.byteLength,
     );
+    const normalizedRange = rangeHeader?.trim();
+    const rangeShape = normalizedRange === undefined
+      ? "none"
+      : normalizedRange.length <= 64 && /^bytes=(?:\d*-\d*)(?:,\s*\d*-\d*)*$/.test(normalizedRange)
+        ? normalizedRange
+        : "invalid";
+    const source: LocalMediaAccessEvent["source"] =
+      request.headers["x-show-maker-probe"] === "1" ? "probe" : "unmarked";
     if (range === null) {
+      const accessEvent: LocalMediaAccessEvent = {
+        source,
+        method: request.method,
+        range: rangeShape,
+        status: 416,
+        outcome: "pending",
+      };
+      record.accessEvents.push(accessEvent);
+      if (record.accessEvents.length > 16) record.accessEvents.shift();
+      response.once("finish", () => {
+        accessEvent.outcome = "completed";
+      });
+      response.once("close", () => {
+        if (accessEvent.outcome === "pending") accessEvent.outcome = "aborted";
+      });
       response.writeHead(416, {
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, no-store",
@@ -338,7 +395,23 @@ export class LocalMediaServer {
       "X-Content-Type-Options": "nosniff",
     };
     if (range) headers["Content-Range"] = `bytes ${start}-${end}/${record.byteLength}`;
-    response.writeHead(range ? 206 : 200, headers);
+    const status = range ? 206 : 200;
+    const accessEvent: LocalMediaAccessEvent = {
+      source,
+      method: request.method,
+      range: rangeShape,
+      status,
+      outcome: "pending",
+    };
+    record.accessEvents.push(accessEvent);
+    if (record.accessEvents.length > 16) record.accessEvents.shift();
+    response.once("finish", () => {
+      accessEvent.outcome = "completed";
+    });
+    response.once("close", () => {
+      if (accessEvent.outcome === "pending") accessEvent.outcome = "aborted";
+    });
+    response.writeHead(status, headers);
     if (request.method === "HEAD") {
       response.end();
       return;

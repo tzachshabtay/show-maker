@@ -138,19 +138,50 @@ function providerMutationHeaders() {
   };
 }
 
+export async function normalizeSeedanceImage(blob: Blob) {
+  const mimeType = blob.type.split(";", 1)[0]?.trim().toLowerCase();
+  if (mimeType === "image/png" || mimeType === "image/jpeg") return blob;
+  if (typeof createImageBitmap !== "function") {
+    throw new Error("This browser cannot prepare the image reference for Seedance.");
+  }
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("The image reference could not be prepared for Seedance.");
+    context.drawImage(bitmap, 0, 0);
+    const normalized = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (result) => result
+          ? resolve(result)
+          : reject(new Error("The image reference could not be converted for Seedance.")),
+        "image/png",
+      );
+    });
+    return normalized;
+  } finally {
+    bitmap.close();
+  }
+}
+
 export async function stageProviderMedia(
   blob: Blob,
   mediaKind: ProviderMediaReference["mediaKind"],
 ): Promise<{ stagingId: string; durationSeconds?: number }> {
+  const stagedBlob = mediaKind === "image"
+    ? await normalizeSeedanceImage(blob)
+    : blob;
   const response = await fetchWithTimeout("/api/providers/media/stage", {
     method: "POST",
     headers: {
       Accept: "application/json",
-      "Content-Type": blob.type || "application/octet-stream",
+      "Content-Type": stagedBlob.type || "application/octet-stream",
       "X-Show-Maker-Provider-Token": providerMutationToken(),
       "X-Show-Maker-Media-Kind": mediaKind,
     },
-    body: blob,
+    body: stagedBlob,
   }, 10 * 60_000);
   return responseJson<{ stagingId: string; durationSeconds?: number }>(response);
 }

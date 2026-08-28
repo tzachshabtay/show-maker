@@ -12,7 +12,7 @@ afterEach(async () => {
 function request(
   port: number,
   pathname: string,
-  options: { method?: string; range?: string } = {},
+  options: { method?: string; range?: string; probe?: boolean } = {},
 ) {
   return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }>((resolve, reject) => {
     const request = httpRequest({
@@ -20,7 +20,10 @@ function request(
       port,
       path: pathname,
       method: options.method ?? "GET",
-      headers: options.range ? { Range: options.range } : undefined,
+      headers: {
+        ...(options.range ? { Range: options.range } : {}),
+        ...(options.probe ? { "X-Show-Maker-Probe": "1" } : {}),
+      },
     }, (response) => {
       const chunks: Buffer[] = [];
       response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
@@ -108,6 +111,26 @@ describe("local Seedance reference server", () => {
     expect(await server.release([record.stagingId])).toEqual({ released: 1, failed: 0 });
     expect(server.size).toBe(0);
     expect((await request(port, record.publicPath)).status).toBe(404);
+  });
+
+  it("reports only bounded, token-free reference access diagnostics", async () => {
+    const server = new LocalMediaServer();
+    servers.push(server);
+    const record = await server.stage(Buffer.from("abcdef"), "image", "image/webp");
+    const port = await server.port();
+
+    await request(port, record.publicPath, {
+      range: "bytes=0-0",
+      probe: true,
+    });
+    await request(port, record.publicPath, { range: "bytes=0-5" });
+
+    const summary = server.accessSummary([record.stagingId]);
+    expect(summary).toContain("image/image/webp/6 bytes");
+    expect(summary).toContain("probe requests: 1 (GET bytes=0-0 -> 206 completed x1)");
+    expect(summary).toContain("unmarked requests: 1 (GET bytes=0-5 -> 206 completed x1)");
+    expect(summary).not.toContain(record.stagingId);
+    expect(summary).not.toContain(record.publicPath);
   });
 
   it("builds HTTPS URLs without exposing the internal staging ID", async () => {
