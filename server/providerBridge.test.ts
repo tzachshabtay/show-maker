@@ -325,12 +325,51 @@ describe("local provider credentials", () => {
     });
     expect(status.referenceStaging).toEqual({
       available: true,
-      label: "Reference staging",
-      detail: "Private S3 reference staging is configured",
+      readiness: "ready",
+      label: "Private S3/R2",
+      detail: "Private S3/R2 staging is configured; staged references are deleted after each generation batch.",
     });
     expect(JSON.stringify(status)).not.toContain("local-test-key");
     expect(JSON.stringify(status)).not.toContain("private-access-key");
     expect(JSON.stringify(status)).not.toContain("private-secret-key");
+  });
+
+  it("offers zero-config reference staging without S3 credentials", () => {
+    const status = providerStatus(
+      {
+        openAiImageModel: "gpt-image-2",
+        openAiConceptModel: "gpt-5.4-mini",
+        elevenLabsOutputFormat: "mp3_44100_128",
+        source: "Show Maker .env",
+      },
+      { platform: "darwin", architecture: "arm64" },
+    );
+
+    expect(status.referenceStaging).toMatchObject({
+      available: true,
+      readiness: "on-demand",
+      label: "Automatic secure tunnel",
+    });
+    expect(status.referenceStaging.detail).toContain("No setup required");
+  });
+
+  it("reports unsupported automatic tunnel platforms without disabling S3", () => {
+    const environment = {
+      openAiImageModel: "gpt-image-2",
+      openAiConceptModel: "gpt-5.4-mini",
+      elevenLabsOutputFormat: "mp3_44100_128",
+      source: "Show Maker .env",
+    };
+    const status = providerStatus(
+      environment,
+      { platform: "win32", architecture: "arm64" },
+    );
+
+    expect(status.referenceStaging).toMatchObject({
+      available: false,
+      readiness: "unavailable",
+      label: "Automatic secure tunnel",
+    });
   });
 });
 

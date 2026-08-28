@@ -64,20 +64,35 @@ images—are sent as ordered Seedance reference media rather than reduced to tex
 ### Seedance reference-media staging
 
 Seedance2AI accepts reference media only through public HTTPS URLs. Show Maker
-keeps the source files local, uploads each selected reference temporarily to a
-private S3-compatible bucket, and gives Seedance a six-hour presigned read URL.
-The same staged objects are reused across every option in the batch and deleted
-after all jobs settle. Generation stops before spending Seedance credits if
-staging is missing, a local blob cannot be loaded, or a reference violates the
-Seedance 2.5 media contract.
+now handles that without a storage account, bucket, payment method, or extra
+environment settings. Selected references are copied to a process-owned local
+temporary directory and served by a media-only server bound to `127.0.0.1`.
+When a referenced scene is generated, Show Maker opens an ephemeral Cloudflare
+Quick Tunnel to that server and gives Seedance unguessable HTTPS capability
+URLs. Only `GET`/`HEAD` media reads and byte ranges are exposed—the app, local
+provider API, credentials, filenames, and project database are never tunneled.
 
-Cloudflare R2 works well for this and includes a free tier. Create a private
-bucket plus an object read/write API token, then set the `MEDIA_STAGING_S3_*`
-values shown in `.env.example`. For R2, the endpoint is
-`https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, the region is `auto`, and path
-style should normally remain `false`. Public bucket access is not required.
-Configure a one-day lifecycle deletion rule for the `show-maker/` prefix as a
-crash-recovery fallback; normal cleanup happens immediately after generation.
+The first referenced generation downloads the reviewed, pinned official
+`cloudflared` v2026.8.2 binary from GitHub into the operating system's Show
+Maker cache. Each supported platform's expected size and SHA-256 digest are
+pinned in source and verified before the binary can run. Parallel
+video options share one tunnel, and each request holds it open until Seedance
+finishes. Staged copies are deleted after the generation batch; closing Show
+Maker also removes the process's temporary directory and stops the tunnel.
+Keep Show Maker and the computer awake while a referenced generation runs.
+Quick Tunnels are Cloudflare's free, no-account development/testing service,
+not an SLA-backed production storage service; installing/using `cloudflared`
+is subject to Cloudflare's terms. See the
+[official Quick Tunnel documentation](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/).
+
+Private S3-compatible staging remains an optional advanced reliability mode.
+Set every `MEDIA_STAGING_S3_*` value in `.env.example` to use Cloudflare R2,
+AWS S3, or another compatible service instead of the tunnel. Show Maker uses
+six-hour presigned read URLs and deletes objects after the batch. Configure a
+one-day lifecycle deletion rule for the `show-maker/` prefix as crash recovery.
+Generation stops before spending Seedance credits if tunnel/S3 staging cannot
+be reached, a local blob cannot be loaded, or a reference violates the Seedance
+2.5 media contract.
 
 Seedance 2.5 reference limits are validated locally: at most 30 images, 10
 videos, and 10 audio clips; images must be at most 30 MB and 300–6000 px per

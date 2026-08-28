@@ -95,7 +95,7 @@ function GeneratorCardContent({
     requiresMediaStaging &&
     providerStatus &&
     !providerStatus.referenceStaging?.available
-    ? "Configure private S3/R2 reference staging in Show Maker's local .env file"
+    ? providerStatus.referenceStaging.detail
     : undefined;
   const promptDisabledReason = !prompt.text.trim() ? "Write a prompt before generating" : undefined;
   const effectiveDisabledReason = disabledReason ??

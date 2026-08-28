@@ -16,6 +16,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { imageSize as readImageSize } from "image-size";
 import type { Plugin } from "vite";
+import { LocalMediaServer } from "./localMediaServer.ts";
+import {
+  createQuickTunnelManager,
+  resolveCloudflaredAssetName,
+  type QuickTunnelLease,
+} from "./quickTunnel.ts";
 
 const SHOW_MAKER_ENV = path.resolve(process.cwd(), ".env");
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
@@ -35,6 +41,9 @@ const MIN_REFERENCE_DURATION_SECONDS = 2;
 const MAX_REFERENCE_DURATION_SECONDS = 30;
 const MAX_COMBINED_TIMED_REFERENCE_SECONDS = 30;
 const DEFAULT_STAGING_URL_TTL_SECONDS = 6 * 60 * 60;
+const TUNNEL_PROBE_DEADLINE_MS = 45_000;
+const TUNNEL_PROBE_REQUEST_TIMEOUT_MS = 5_000;
+const TUNNEL_PROBE_RETRY_MS = 500;
 const execFileAsync = promisify(execFile);
 
 type GeneratorPurpose =
@@ -283,16 +292,41 @@ async function loadProviderEnvironment(): Promise<ProviderEnvironment> {
   };
 }
 
-export function providerStatus(environment: ProviderEnvironment) {
+function quickTunnelSupportError(
+  platform: NodeJS.Platform = process.platform,
+  architecture: string = process.arch,
+) {
+  try {
+    resolveCloudflaredAssetName(platform, architecture);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : "Automatic reference tunneling is unavailable.";
+  }
+}
+
+export function providerStatus(
+  environment: ProviderEnvironment,
+  runtime: { platform: NodeJS.Platform; architecture: string } = {
+    platform: process.platform,
+    architecture: process.arch,
+  },
+) {
+  const tunnelError = quickTunnelSupportError(runtime.platform, runtime.architecture);
+  const usesS3 = Boolean(environment.referenceStaging);
   return {
     bridge: "ready" as const,
     credentialSource: environment.source,
     referenceStaging: {
-      available: Boolean(environment.referenceStaging),
-      label: "Reference staging",
-      detail: environment.referenceStaging
-        ? "Private S3 reference staging is configured"
-        : environment.referenceStagingError ?? "Private S3 reference staging is not configured",
+      available: usesS3 || !tunnelError,
+      readiness: usesS3 ? "ready" as const : tunnelError ? "unavailable" as const : "on-demand" as const,
+      label: usesS3 ? "Private S3/R2" : "Automatic secure tunnel",
+      detail: usesS3
+        ? "Private S3/R2 staging is configured; staged references are deleted after each generation batch."
+        : tunnelError
+          ? tunnelError
+          : environment.referenceStagingError
+            ? `${environment.referenceStagingError} Using the zero-config temporary tunnel instead.`
+            : "No setup required. First use downloads an official checksum-verified cloudflared binary; references stay local and are relayed temporarily through Cloudflare while Seedance reads them. Keep Show Maker open; Cloudflare terms apply.",
     },
     providers: {
       openai: {
@@ -2292,17 +2326,6 @@ async function promoteVoice(
   return { voiceId: body.voice_id };
 }
 
-function requireReferenceStaging(environment: ProviderEnvironment) {
-  if (!environment.referenceStaging) {
-    throw new HttpError(
-      environment.referenceStagingError ??
-        "Private S3 reference staging is not configured in Show Maker's local .env file.",
-      503,
-    );
-  }
-  return environment.referenceStaging;
-}
-
 function stagingRuntimeKey(configuration: ReferenceStagingConfiguration) {
   return JSON.stringify(configuration);
 }
@@ -2346,14 +2369,32 @@ async function stageMediaReference(
   request: IncomingMessage,
   stagedMedia: Map<string, StagedMediaRecord>,
   stagingRuntimes: Map<string, ReferenceStagingRuntime>,
+  localMediaServer: LocalMediaServer,
 ) {
-  const configuration = requireReferenceStaging(environment);
   const mediaKind = parseGenerationMediaKind(
     request.headers["x-show-maker-media-kind"],
   );
   const mimeType = parseMediaContentType(request, mediaKind);
   const bytes = await readRawMedia(request, mediaKind);
   const metadata = await validateStagedMedia(mediaKind, mimeType, bytes);
+  const configuration = environment.referenceStaging;
+  if (!configuration) {
+    const unsupported = quickTunnelSupportError();
+    if (unsupported) throw new HttpError(unsupported, 503);
+    const staged = await localMediaServer.stage(
+      bytes,
+      mediaKind,
+      mimeType,
+      metadata.durationSeconds,
+    );
+    return {
+      stagingId: staged.stagingId,
+      ...(metadata.durationSeconds === undefined
+        ? {}
+        : { durationSeconds: metadata.durationSeconds }),
+    };
+  }
+
   const runtimeKey = stagingRuntimeKey(configuration);
   let runtime = stagingRuntimes.get(runtimeKey);
   if (!runtime) {
@@ -2402,14 +2443,13 @@ function normalizedStagingIds(value: unknown) {
   return [...new Set(ids)];
 }
 
-async function releaseMediaReferences(
-  stagingIds: unknown,
+async function releaseS3MediaReferences(
+  stagingIds: string[],
   stagedMedia: Map<string, StagedMediaRecord>,
 ) {
-  const ids = normalizedStagingIds(stagingIds);
   let released = 0;
   let failed = 0;
-  const results = await Promise.allSettled(ids.map(async (stagingId) => {
+  const results = await Promise.allSettled(stagingIds.map(async (stagingId) => {
     const record = stagedMedia.get(stagingId);
     if (!record) return false;
     await record.runtime.client.send(
@@ -2428,16 +2468,31 @@ async function releaseMediaReferences(
       failed += 1;
     }
   }
-  if (failed) {
+  return { released, failed };
+}
+
+async function releaseMediaReferences(
+  stagingIds: unknown,
+  stagedMedia: Map<string, StagedMediaRecord>,
+  localMediaServer: LocalMediaServer,
+) {
+  const ids = normalizedStagingIds(stagingIds);
+  const [s3, local] = await Promise.all([
+    releaseS3MediaReferences(ids, stagedMedia),
+    localMediaServer.release(ids),
+  ]);
+  const released = s3.released + local.released;
+  const failed = s3.failed + local.failed;
+  if (failed > 0) {
     throw new HttpError(
-      `Show Maker removed ${released} staged reference${released === 1 ? "" : "s"}, but ${failed} could not be deleted. The bucket lifecycle rule will remove the remainder.`,
+      `Show Maker removed ${released} staged reference${released === 1 ? "" : "s"}, but ${failed} could not be deleted. Local temporary files are removed when Show Maker closes; an S3/R2 lifecycle rule can remove remote fallbacks.`,
       502,
     );
   }
   return { released };
 }
 
-async function resolveStagedMedia(
+async function resolveS3StagedMedia(
   stagingId: string,
   stagedMedia: Map<string, StagedMediaRecord>,
 ): Promise<ResolvedStagingMedia | undefined> {
@@ -2458,12 +2513,87 @@ async function resolveStagedMedia(
   };
 }
 
+async function probeTunnelMedia(mediaUrl: string, signal?: AbortSignal) {
+  let lastError: unknown;
+  const deadline = Date.now() + TUNNEL_PROBE_DEADLINE_MS;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw signal.reason;
+    const controller = new AbortController();
+    const abortFromCaller = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", abortFromCaller, { once: true });
+    if (signal?.aborted) abortFromCaller();
+    const timeout = setTimeout(
+      () => controller.abort(new DOMException("Tunnel probe timed out.", "TimeoutError")),
+      Math.min(TUNNEL_PROBE_REQUEST_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
+    );
+    timeout.unref?.();
+    try {
+      const response = await fetch(mediaUrl, {
+        method: "GET",
+        headers: { Range: "bytes=0-0" },
+        redirect: "error",
+        signal: controller.signal,
+      });
+      const contentRange = response.headers.get("content-range");
+      const acceptsRanges = response.headers.get("accept-ranges")?.toLowerCase();
+      await response.body?.cancel().catch(() => undefined);
+      if (
+        response.status === 206 &&
+        acceptsRanges === "bytes" &&
+        contentRange &&
+        /^bytes 0-0\/\d+$/.test(contentRange)
+      ) {
+        return;
+      }
+      lastError = new Error(`Tunnel probe returned HTTP ${response.status}.`);
+    } catch (error) {
+      lastError = error;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", abortFromCaller);
+    }
+
+    if (Date.now() >= deadline) break;
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, Math.min(TUNNEL_PROBE_RETRY_MS, Math.max(1, deadline - Date.now())));
+      timer.unref?.();
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+  throw new HttpError(
+    `The automatic reference tunnel could not be reached. No Seedance task was started.${lastError instanceof Error ? ` ${lastError.message}` : ""}`,
+    503,
+  );
+}
+
 export function providerBridgePlugin(): Plugin {
   const bridgeToken = randomBytes(32).toString("base64url");
   const stagedMedia = new Map<string, StagedMediaRecord>();
   const stagingRuntimes = new Map<string, ReferenceStagingRuntime>();
+  const localMediaServer = new LocalMediaServer();
+  const quickTunnelManager = createQuickTunnelManager();
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanup = () => {
+    cleanupPromise ??= (async () => {
+      stagingRuntimes.forEach((runtime) => runtime.client.destroy());
+      await Promise.allSettled([
+        quickTunnelManager.stop(),
+        localMediaServer.close(),
+      ]);
+    })();
+    return cleanupPromise;
+  };
   return {
     name: "show-maker-provider-bridge",
+    closeBundle: cleanup,
     transformIndexHtml() {
       return [
         {
@@ -2503,6 +2633,7 @@ export function providerBridgePlugin(): Plugin {
                 request,
                 stagedMedia,
                 stagingRuntimes,
+                localMediaServer,
               ),
             );
             return;
@@ -2514,7 +2645,11 @@ export function providerBridgePlugin(): Plugin {
             sendJson(
               response,
               200,
-              await releaseMediaReferences(body.stagingIds, stagedMedia),
+              await releaseMediaReferences(
+                body.stagingIds,
+                stagedMedia,
+                localMediaServer,
+              ),
             );
             return;
           }
@@ -2529,12 +2664,36 @@ export function providerBridgePlugin(): Plugin {
             };
             request.once("aborted", abortOnDisconnect);
             response.once("close", abortOnDisconnect);
+            let tunnelLease: QuickTunnelLease | undefined;
             try {
               const body = await readJson<GenerationRequest>(request);
+              const localReferenceIds = new Set(
+                (body.mediaReferences ?? [])
+                  .map((reference) => reference.stagingId)
+                  .filter((stagingId) => localMediaServer.has(stagingId)),
+              );
+              if (localReferenceIds.size > 0) {
+                tunnelLease = await quickTunnelManager.acquire(
+                  await localMediaServer.port(),
+                );
+              }
               const mediaReferences = await hydrateGenerationMediaReferences(
                 body.mediaReferences,
-                (stagingId) => resolveStagedMedia(stagingId, stagedMedia),
+                async (stagingId) => {
+                  const s3Media = await resolveS3StagedMedia(stagingId, stagedMedia);
+                  if (s3Media) return s3Media;
+                  return tunnelLease
+                    ? localMediaServer.resolve(stagingId, tunnelLease.publicUrl)
+                    : undefined;
+                },
               );
+              if (localReferenceIds.size > 0) {
+                await Promise.all(
+                  mediaReferences
+                    .filter((reference) => localReferenceIds.has(reference.stagingId))
+                    .map((reference) => probeTunnelMedia(reference.mediaUrl as string, controller.signal)),
+                );
+              }
               const options = await generateOptions(
                 environment,
                 { ...body, mediaReferences },
@@ -2542,6 +2701,7 @@ export function providerBridgePlugin(): Plugin {
               );
               if (!controller.signal.aborted) sendJson(response, 200, { options });
             } finally {
+              await tunnelLease?.release().catch(() => undefined);
               request.off("aborted", abortOnDisconnect);
               response.off("close", abortOnDisconnect);
             }
@@ -2564,7 +2724,7 @@ export function providerBridgePlugin(): Plugin {
         }
       });
       server.httpServer?.once("close", () => {
-        stagingRuntimes.forEach((runtime) => runtime.client.destroy());
+        void cleanup();
       });
     },
   };

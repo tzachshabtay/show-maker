@@ -675,7 +675,7 @@ export function SceneEditor({
           value={entity.prompt}
           options={referenceOptions}
           rows={8}
-          hint="Type @ to attach selected images, audio, or video as Seedance 2.5 reference media. References are validated, staged temporarily, and removed after the generation batch."
+          hint="Type @ to attach selected images, audio, or video as Seedance 2.5 reference media. References are validated locally, relayed through temporary staging (the on-demand Cloudflare tunnel by default), and removed after the batch."
           placeholder="Describe characters, location, blocking, action, camera, lighting, pace, and sound context. Use @ to ground the scene…"
           onChange={(value) =>
             update(

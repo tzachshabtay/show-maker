@@ -19,6 +19,7 @@ export interface ProviderStatus {
   credentialSource: string;
   referenceStaging: {
     available: boolean;
+    readiness: "ready" | "on-demand" | "unavailable";
     label: string;
     detail: string;
   };
@@ -85,6 +86,7 @@ const unavailableStatus: ProviderStatus = {
   credentialSource: "Local provider bridge unavailable",
   referenceStaging: {
     available: false,
+    readiness: "unavailable",
     label: "Reference staging",
     detail: "Local provider bridge unavailable",
   },

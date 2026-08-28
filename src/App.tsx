@@ -61,9 +61,13 @@ function SettingsModal({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             <div><span>Uploaded preview media</span><strong>IndexedDB blobs</strong><Badge tone="good"><CheckCircle2 size={11} /> Active</Badge></div>
             <div>
               <span>Seedance reference staging</span>
-              <strong>{status?.referenceStaging.label ?? "Private S3/R2 bucket"}</strong>
-              <Badge tone={status?.referenceStaging.available ? "good" : "neutral"}>
-                {status?.referenceStaging.available ? <><CheckCircle2 size={11} /> Ready</> : "Not configured"}
+              <strong>{status?.referenceStaging.label ?? "Automatic secure tunnel"}</strong>
+              <Badge tone={status?.referenceStaging.readiness === "ready" ? "good" : status?.referenceStaging.readiness === "on-demand" ? "warn" : "neutral"}>
+                {status?.referenceStaging.readiness === "ready"
+                  ? <><CheckCircle2 size={11} /> Ready</>
+                  : status?.referenceStaging.readiness === "on-demand"
+                    ? "Starts on demand"
+                    : "Unavailable"}
               </Badge>
             </div>
             <div><span>Desktop project folder</span><strong>Not mounted</strong><Badge tone="neutral">Native build</Badge></div>
