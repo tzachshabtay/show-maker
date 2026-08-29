@@ -109,7 +109,7 @@ function recoverInterruptedHistory(history: WorkspaceHistory): WorkspaceHistory 
 export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHistory {
   const migrateDocument = (document: AppDocument) =>
     produce(document, (draft) => {
-      draft.schemaVersion = 4;
+      draft.schemaVersion = 5;
       for (const show of draft.shows) {
         const language = show.config.language;
         const code = language?.code === "he" ? "he" : "en";
@@ -133,6 +133,7 @@ export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHis
             );
           }
           for (const scene of library.scenes) {
+            delete (scene as typeof scene & { audioMode?: unknown }).audioMode;
             scene.allowMusic = scene.allowMusic === true;
             scene.generationMode = scene.generationMode === "storyboard"
               ? "storyboard"
@@ -140,6 +141,17 @@ export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHis
             if (!Array.isArray(scene.storyboard)) scene.storyboard = [];
           }
         }
+        forEachGeneratorSlot(show as ShowProject, (slot) => {
+          for (const batch of slot.batches) {
+            for (const candidate of batch.candidates) {
+              if (candidate.snapshot) {
+                delete (candidate.snapshot as typeof candidate.snapshot & {
+                  audioMode?: unknown;
+                }).audioMode;
+              }
+            }
+          }
+        });
       }
     });
 
@@ -170,7 +182,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const storedVersion = Number(stored?.present?.schemaVersion);
         if (
           stored &&
-          (storedVersion === 1 || storedVersion === 2 || storedVersion === 3 || storedVersion === 4)
+          (storedVersion === 1 || storedVersion === 2 || storedVersion === 3 || storedVersion === 4 || storedVersion === 5)
         ) {
           setHistory(migrateWorkspaceHistory(stored));
         }

@@ -13,9 +13,6 @@ export interface LocalMediaRecord {
   mediaKind: LocalMediaKind;
   mimeType: string;
   durationSeconds?: number;
-  /** Original audio bytes before provider-only minimum-duration padding. */
-  sourceBytes?: Buffer;
-  sourceMimeType?: string;
   byteLength: number;
   filePath: string;
   publicPath: string;
@@ -152,8 +149,6 @@ export class LocalMediaServer {
     mediaKind: LocalMediaKind,
     mimeType: string,
     durationSeconds?: number,
-    sourceBytes?: Buffer,
-    sourceMimeType?: string,
   ) {
     const extension = seedanceReferenceExtension(mimeType, mediaKind);
     if (!extension) {
@@ -177,8 +172,6 @@ export class LocalMediaServer {
       mediaKind,
       mimeType,
       durationSeconds,
-      sourceBytes,
-      sourceMimeType,
       byteLength: bytes.byteLength,
       filePath,
       publicPath,
@@ -203,8 +196,6 @@ export class LocalMediaServer {
       mediaKind: record.mediaKind,
       mediaUrl: new URL(record.publicPath, `${base.origin}/`).href,
       durationSeconds: record.durationSeconds,
-      sourceBytes: record.sourceBytes,
-      sourceMimeType: record.sourceMimeType,
     };
   }
 

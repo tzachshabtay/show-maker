@@ -1,10 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildSeedanceRequestPreview,
   buildSeedanceVideoPayload,
   buildDialogueSpeechPayload,
   buildVoiceDesignPayload,
@@ -15,7 +12,6 @@ import {
   generateSeedanceOption,
   hydrateGenerationMediaReferences,
   isPrivateNetworkAddress,
-  mixExactAudioIntoSeedanceVideo,
   NO_BACKGROUND_MUSIC_INSTRUCTION,
   normalizeStoryboardBeatDurations,
   parseCharacterConceptResponse,
@@ -92,167 +88,6 @@ function h264Video(durationSeconds = 1.5) {
     throw new Error(`Could not create short H.264 test video: ${result.stderr.toString()}`);
   }
   return Buffer.from(result.stdout);
-}
-
-function h264VideoWithAudioBed(
-  durationSeconds = 4,
-  frequency = 220,
-) {
-  const result = spawnSync(
-    "ffmpeg",
-    [
-      "-nostdin",
-      "-v",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      `color=c=black:s=320x320:r=24:d=${durationSeconds}`,
-      "-f",
-      "lavfi",
-      "-i",
-      `sine=frequency=${frequency}:sample_rate=48000:duration=${durationSeconds}`,
-      "-shortest",
-      "-c:v",
-      "libx264",
-      "-pix_fmt",
-      "yuv420p",
-      "-c:a",
-      "aac",
-      "-b:a",
-      "192k",
-      "-movflags",
-      "frag_keyframe+empty_moov",
-      "-f",
-      "mp4",
-      "pipe:1",
-    ],
-    { maxBuffer: 8 * 1024 * 1024 },
-  );
-  if (result.status !== 0) {
-    throw new Error(`Could not create H.264 test video with audio: ${result.stderr.toString()}`);
-  }
-  return Buffer.from(result.stdout);
-}
-
-function withTemporaryMedia<T>(bytes: Buffer, extension: string, inspect: (filename: string) => T) {
-  const directory = mkdtempSync(path.join(tmpdir(), "show-maker-media-test-"));
-  const filename = path.join(directory, `media.${extension}`);
-  try {
-    writeFileSync(filename, bytes);
-    return inspect(filename);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
-function probeMedia(bytes: Buffer) {
-  return withTemporaryMedia(bytes, "mp4", (filename) => {
-    const result = spawnSync(
-      "ffprobe",
-      [
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration:stream=codec_type,codec_name,sample_rate,channels",
-        "-of",
-        "json",
-        filename,
-      ],
-      { encoding: "utf8", maxBuffer: 1024 * 1024 },
-    );
-    if (result.status !== 0) {
-      throw new Error(`Could not probe mixed media: ${result.stderr}`);
-    }
-    return JSON.parse(result.stdout) as {
-      format?: { duration?: string };
-      streams?: Array<{
-        codec_type?: string;
-        codec_name?: string;
-        sample_rate?: string;
-        channels?: number;
-      }>;
-    };
-  });
-}
-
-function copiedVideoStreamHash(bytes: Buffer) {
-  return withTemporaryMedia(bytes, "mp4", (filename) => {
-    const result = spawnSync(
-      "ffmpeg",
-      [
-        "-nostdin",
-        "-v",
-        "error",
-        "-i",
-        filename,
-        "-map",
-        "0:v:0",
-        "-c:v",
-        "copy",
-        "-f",
-        "data",
-        "pipe:1",
-      ],
-      { maxBuffer: 8 * 1024 * 1024 },
-    );
-    if (result.status !== 0) {
-      throw new Error(`Could not hash copied video stream: ${result.stderr.toString()}`);
-    }
-    return createHash("sha256").update(result.stdout).digest("hex");
-  });
-}
-
-function decodedAudioPcm(bytes: Buffer) {
-  return withTemporaryMedia(bytes, "mp4", (filename) => {
-    const result = spawnSync(
-      "ffmpeg",
-      [
-        "-nostdin",
-        "-v",
-        "error",
-        "-i",
-        filename,
-        "-map",
-        "0:a:0",
-        "-ac",
-        "1",
-        "-ar",
-        "48000",
-        "-f",
-        "s16le",
-        "pipe:1",
-      ],
-      { maxBuffer: 4 * 1024 * 1024 },
-    );
-    if (result.status !== 0) {
-      throw new Error(`Could not decode mixed audio: ${result.stderr.toString()}`);
-    }
-    return Buffer.from(result.stdout);
-  });
-}
-
-function toneMagnitude(
-  pcm: Buffer,
-  frequency: number,
-  startSeconds: number,
-  durationSeconds: number,
-) {
-  const sampleRate = 48_000;
-  const firstSample = Math.round(startSeconds * sampleRate);
-  const sampleCount = Math.round(durationSeconds * sampleRate);
-  let sine = 0;
-  let cosine = 0;
-  for (let index = 0; index < sampleCount; index += 1) {
-    const sampleIndex = firstSample + index;
-    const byteOffset = sampleIndex * 2;
-    if (byteOffset + 1 >= pcm.byteLength) break;
-    const sample = pcm.readInt16LE(byteOffset);
-    const phase = 2 * Math.PI * frequency * index / sampleRate;
-    sine += sample * Math.sin(phase);
-    cosine += sample * Math.cos(phase);
-  }
-  return 2 * Math.hypot(sine, cosine) / sampleCount;
 }
 
 const hebrewAudition =
@@ -973,6 +808,89 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload).not.toHaveProperty("fixed_lens");
   });
 
+  it("previews every Seedance request without starting a paid task", () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const mediaReferences = [
+        {
+          stagingId: "preview_bridge_image_123456",
+          name: "Bridge opening frame",
+          mediaKind: "image" as const,
+          role: "storyboard",
+          mediaUrl: "https://private.example.test/bridge.webp?signed=yes",
+        },
+        {
+          stagingId: "preview_rachel_audio_123456",
+          name: "Rachel dialogue take",
+          mediaKind: "audio" as const,
+          role: "verbatim-dialogue",
+          mediaUrl: "https://private.example.test/rachel.wav?signed=yes",
+          durationSeconds: 2.05,
+        },
+      ];
+      const preview = buildSeedanceRequestPreview({
+        ...sceneRequest,
+        mediaReferences,
+        nativeDialogue: [{
+          speaker: "Rachel",
+          text: "הם יורים עלינו",
+          referenceName: "Rachel dialogue take",
+          startSeconds: 0,
+          endSeconds: 2,
+        }],
+      });
+
+      expect(preview).toMatchObject({
+        paidTaskStarted: false,
+        authorization: "redacted",
+        mediaManifest: [
+          {
+            mediaUrlIndex: 0,
+            name: "Bridge opening frame",
+            mediaKind: "image",
+            role: "storyboard",
+          },
+          {
+            mediaUrlIndex: 1,
+            name: "Rachel dialogue take",
+            mediaKind: "audio",
+            role: "verbatim-dialogue",
+            durationSeconds: 2.05,
+          },
+        ],
+      });
+      expect(preview.requests).toHaveLength(3);
+      preview.requests.forEach((request, index) => {
+        expect(request).toMatchObject({
+          option: index + 1,
+          endpoint: "https://www.seedance2ai.io/api/v1/video/seedance25",
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            Authorization: "Bearer [redacted local Seedance key]",
+            "Content-Type": "application/json",
+            "Idempotency-Key": `show-maker-batch-scene-1-${index + 1}`,
+          },
+          body: {
+            mode: "media-to-video",
+            channel: "standard",
+            media_urls: mediaReferences.map(({ mediaUrl }) => mediaUrl),
+            aspect_ratio: "16:9",
+            duration: "8",
+            resolution: "1080p",
+            generate_audio: true,
+          },
+        });
+        expect(request.promptLength).toBe(request.body.prompt.length);
+        expect(request.body.prompt).toContain("Authoritative timed dialogue script");
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("forbids background music by default and omits the restriction after opt-in", () => {
     const defaultPrompt = composeSeedancePrompt(sceneRequest, 0);
     const disabledPrompt = composeSeedancePrompt(
@@ -990,12 +908,11 @@ describe("Seedance 2.5 scene generation", () => {
     expect(allowedPrompt).toContain(sceneRequest.prompt);
   });
 
-  it("serializes native dialogue as a timed sole-speaker Hebrew script with native scene sound", () => {
+  it("serializes dialogue as a timed sole-speaker Hebrew script with native scene sound by default", () => {
     const rachelReferenceName = "Rachel verbatim dialogue — הם יורים עלינו";
     const captainReferenceName = "Captain verbatim dialogue — כולם לעמדות";
     const request = {
       ...sceneRequest,
-      audioMode: "native" as const,
       prompt: `${sceneRequest.prompt} Laser fire, console alarms, and engine room tone.`,
       nativeDialogue: [
         {
@@ -1059,12 +976,14 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload.prompt).toContain("Native soundtrack:");
     expect(payload.prompt).toContain("Laser fire, console alarms");
     expect(payload.prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
+    expect(payload.prompt).toContain(
+      "The requested spoken dialogue is diegetic and must remain present, clear, and intelligible.",
+    );
   });
 
   it("rejects native dialogue windows outside the scene before starting a task", () => {
     expect(() => composeSeedancePrompt({
       ...sceneRequest,
-      audioMode: "native",
       nativeDialogue: [{
         speaker: "Rachel",
         text: "שלום",
@@ -1077,7 +996,6 @@ describe("Seedance 2.5 scene generation", () => {
   it("rejects overlapping native speakers after millisecond normalization", () => {
     expect(() => composeSeedancePrompt({
       ...sceneRequest,
-      audioMode: "native",
       nativeDialogue: [
         {
           speaker: "Rachel",
@@ -1096,7 +1014,6 @@ describe("Seedance 2.5 scene generation", () => {
 
     expect(() => composeSeedancePrompt({
       ...sceneRequest,
-      audioMode: "native",
       nativeDialogue: [{
         speaker: "Rachel",
         text: "שלום",
@@ -1106,82 +1023,39 @@ describe("Seedance 2.5 scene generation", () => {
     }, 0)).toThrow(/millisecond rounding/iu);
   });
 
-  it("keeps native effects enabled while reserving exact selected dialogue for post-mix", () => {
-    const exactDialogue = {
-      stagingId: "staged_exact_dialogue_123456",
-      name: "Rachel exact line reading",
+  it("rejects music references unless native music generation is explicitly allowed", () => {
+    const musicReference = {
+      stagingId: "staged_music_reference_123456",
+      name: "Bridge score",
       mediaKind: "audio" as const,
-      role: "dialogue",
-      mediaUrl: "https://private.example.test/rachel-line.wav?signed=yes",
+      role: "music",
+      mediaUrl: "https://private.example.test/bridge-score.wav?signed=yes",
       durationSeconds: 2.05,
-      preserveExactAudio: true,
-      cueStartSeconds: [1.25, 5.5],
     };
-
-    const exactPayload = buildSeedanceVideoPayload(
-      { ...sceneRequest, mediaReferences: [exactDialogue] },
-      0,
-    );
-    const ordinaryPayload = buildSeedanceVideoPayload(
-      {
-        ...sceneRequest,
-        mediaReferences: [{
-          ...exactDialogue,
-          preserveExactAudio: false,
-          cueStartSeconds: undefined,
-        }],
-      },
-      0,
-    );
-
-    expect(exactPayload.generate_audio).toBe(true);
-    expect(ordinaryPayload.generate_audio).toBe(true);
-    expect(exactPayload.prompt).toContain("Exact dialogue with native effects");
-    expect(exactPayload.prompt).toMatch(/NON-VOCAL sound bed/iu);
-    expect(exactPayload.prompt).toMatch(/room tone[^.]+environmental ambience[^.]+action foley/iu);
-    expect(exactPayload.prompt).toMatch(/every requested diegetic <sound effect>/iu);
-    expect(exactPayload.prompt).toMatch(/Do not synthesize[^.]+human voice[^.]+pseudo-language/iu);
-    expect(exactPayload.prompt).toMatch(/original recordings[^.]+generated effects bed afterward/iu);
-    expect(exactPayload.prompt).toContain("1.250s");
-    expect(exactPayload.prompt).toContain("5.500s");
-    expect(exactPayload.prompt).toMatch(/first mouth movement exactly at the listed cue time/iu);
-    expect(exactPayload.prompt).toMatch(/phoneme rhythm[^.]+frame by frame/iu);
-    expect(exactPayload.prompt).toMatch(/every non-speaker remains closed and still/iu);
-    expect(ordinaryPayload.prompt).not.toContain("Exact dialogue with native effects");
-
-    const exactEffectsPayload = buildSeedanceVideoPayload(
-      { ...sceneRequest, audioMode: "exact" },
-      0,
-    );
-    expect(exactEffectsPayload.generate_audio).toBe(true);
-    expect(exactEffectsPayload.prompt).toMatch(/synchronized room tone[^.]+environmental ambience[^.]+action foley/iu);
-    expect(exactEffectsPayload.prompt).toMatch(/no synthesized speech[^.]+human vocalization[^.]+pseudo-language/iu);
 
     expect(() => buildSeedanceVideoPayload(
       {
         ...sceneRequest,
         allowMusic: false,
-        mediaReferences: [{
-          ...exactDialogue,
-          role: "music",
-          preserveExactAudio: false,
-          cueStartSeconds: undefined,
-        }],
+        mediaReferences: [musicReference],
       },
       0,
     )).toThrow(/Allow music is off/iu);
     expect(() => buildSeedanceVideoPayload(
       {
         ...sceneRequest,
-        mediaReferences: [{
-          ...exactDialogue,
-          role: "music",
-          preserveExactAudio: false,
-          cueStartSeconds: undefined,
-        }],
+        mediaReferences: [musicReference],
       },
       0,
     )).toThrow(/Allow music is off/iu);
+
+    const allowedPayload = buildSeedanceVideoPayload(
+      { ...sceneRequest, allowMusic: true, mediaReferences: [musicReference] },
+      0,
+    );
+    expect(allowedPayload.generate_audio).toBe(true);
+    expect(allowedPayload.media_urls).toEqual([musicReference.mediaUrl]);
+    expect(allowedPayload.prompt).toContain("generative music guidance");
   });
 
   it("switches to media-to-video and keeps every staged reference in prompt order", () => {
@@ -1295,7 +1169,6 @@ describe("Seedance 2.5 scene generation", () => {
     const longScenePrompt = `${sceneStart}${"א".repeat(3_500 - sceneStart.length - sceneEnd.length)}${sceneEnd}`;
     const prompt = composeSeedancePrompt({
       ...sceneRequest,
-      audioMode: "native",
       durationSeconds: 15,
       prompt: longScenePrompt,
       nativeDialogue,
@@ -1444,80 +1317,6 @@ describe("Seedance 2.5 scene generation", () => {
     expect(compactedDescription.length).toBeLessThanOrEqual(1000);
     expect(compactedDescription).not.toBe(oversizedDescription);
     expect(compactedDescription).not.toMatch(/\s{2,}/u);
-  });
-
-  it("hydrates exact-audio reuse cues only for trusted staged audio within the scene", async () => {
-    const attackerBytes = Buffer.from("attacker-controlled-audio");
-    const trustedBytes = pcmWav(0.75, 660);
-    const [exactAudio] = await hydrateGenerationMediaReferences(
-      [{
-        stagingId: "exact_audio_reference_123456",
-        name: "Exact Rachel line",
-        mediaKind: "audio",
-        role: "dialogue",
-        preserveExactAudio: true,
-        cueStartSeconds: [1.25, 5.5],
-        mediaUrl: "https://attacker.invalid/injected.wav",
-        durationSeconds: 29,
-        sourceBytes: attackerBytes,
-        sourceMimeType: "audio/mpeg",
-      }],
-      async () => ({
-        mediaKind: "audio",
-        mediaUrl: "https://trusted.example.test/rachel.wav?signed=yes",
-        durationSeconds: 2.05,
-        sourceBytes: trustedBytes,
-        sourceMimeType: "audio/wav",
-      }),
-      8,
-    );
-
-    expect(exactAudio).toMatchObject({
-      mediaKind: "audio",
-      mediaUrl: "https://trusted.example.test/rachel.wav?signed=yes",
-      durationSeconds: 2.05,
-      preserveExactAudio: true,
-      cueStartSeconds: [1.25, 5.5],
-      sourceMimeType: "audio/wav",
-    });
-    expect(exactAudio?.sourceBytes).toBe(trustedBytes);
-    expect(exactAudio?.sourceBytes).not.toBe(attackerBytes);
-    expect(exactAudio?.sourceBytes?.equals(attackerBytes)).toBe(false);
-
-    await expect(hydrateGenerationMediaReferences(
-      [{
-        stagingId: "exact_image_reference_123456",
-        name: "Not audio",
-        mediaKind: "image",
-        role: "content",
-        preserveExactAudio: true,
-        cueStartSeconds: [1],
-      }],
-      async () => ({
-        mediaKind: "image",
-        mediaUrl: "https://trusted.example.test/frame.png?signed=yes",
-      }),
-      8,
-    )).rejects.toThrow(/exact audio|audio reference/iu);
-
-    for (const cueStartSeconds of [[-0.01], [7.9996], [8]]) {
-      await expect(hydrateGenerationMediaReferences(
-        [{
-          stagingId: "invalid_exact_audio_cue_123456",
-          name: "Invalid exact cue",
-          mediaKind: "audio",
-          role: "dialogue",
-          preserveExactAudio: true,
-          cueStartSeconds,
-        }],
-        async () => ({
-          mediaKind: "audio",
-          mediaUrl: "https://trusted.example.test/line.wav?signed=yes",
-          durationSeconds: 2.05,
-        }),
-        8,
-      )).rejects.toThrow(/cue|start/iu);
-    }
   });
 
   it("rejects missing, mismatched, and non-HTTPS staged media", async () => {
@@ -1679,90 +1478,6 @@ describe("Seedance 2.5 scene generation", () => {
     },
   );
 
-  it.skipIf(!seedanceMediaToolsAvailable)(
-    "mixes selected dialogue at each cue while copying the Seedance H.264 stream",
-    async () => {
-      const sourceVideo = h264Video(4);
-      const mixed = await mixExactAudioIntoSeedanceVideo(
-        sourceVideo,
-        [
-          {
-            bytes: pcmWav(0.65, 440),
-            mimeType: "audio/wav",
-            startSeconds: 0.5,
-          },
-          {
-            bytes: pcmWav(0.75, 880),
-            mimeType: "audio/wav",
-            startSeconds: 2.25,
-          },
-        ],
-        4,
-      );
-
-      const probe = probeMedia(mixed);
-      const durationSeconds = Number(probe.format?.duration);
-      expect(durationSeconds).toBeGreaterThanOrEqual(3.9);
-      expect(durationSeconds).toBeLessThanOrEqual(4.1);
-      expect(probe.streams).toHaveLength(2);
-      expect(probe.streams).toContainEqual(
-        expect.objectContaining({ codec_type: "video", codec_name: "h264" }),
-      );
-      expect(probe.streams).toContainEqual(
-        expect.objectContaining({
-          codec_type: "audio",
-          codec_name: "aac",
-          sample_rate: "48000",
-          channels: 2,
-        }),
-      );
-      expect(copiedVideoStreamHash(mixed)).toBe(copiedVideoStreamHash(sourceVideo));
-    },
-  );
-
-  it.skipIf(!seedanceMediaToolsAvailable)(
-    "preserves the generated effects bed while overlaying exact dialogue",
-    async () => {
-      const sourceVideo = h264VideoWithAudioBed(4, 220);
-      const mixed = await mixExactAudioIntoSeedanceVideo(
-        sourceVideo,
-        [{
-          bytes: pcmWav(0.8, 880),
-          mimeType: "audio/wav",
-          startSeconds: 1,
-        }],
-        4,
-      );
-
-      const pcm = decodedAudioPcm(mixed);
-      const bedBeforeDialogue = toneMagnitude(pcm, 220, 0.2, 0.4);
-      const bedUnderDialogue = toneMagnitude(pcm, 220, 1.2, 0.4);
-      const dialogueDuringCue = toneMagnitude(pcm, 880, 1.2, 0.4);
-      const dialogueAfterCue = toneMagnitude(pcm, 880, 2.2, 0.4);
-
-      expect(bedBeforeDialogue).toBeGreaterThan(1_000);
-      expect(bedUnderDialogue).toBeGreaterThan(1_000);
-      expect(dialogueDuringCue).toBeGreaterThan(1_000);
-      expect(dialogueAfterCue).toBeLessThan(dialogueDuringCue * 0.05);
-      expect(copiedVideoStreamHash(mixed)).toBe(copiedVideoStreamHash(sourceVideo));
-    },
-  );
-
-  it.skipIf(!seedanceMediaToolsAvailable)(
-    "rejects a mixed result whose audio hides a truncated video stream",
-    async () => {
-      await expect(mixExactAudioIntoSeedanceVideo(
-        h264Video(1),
-        [{
-          bytes: pcmWav(0.65, 440),
-          mimeType: "audio/wav",
-          startSeconds: 0.5,
-        }],
-        4,
-      )).rejects.toThrow(/final media verification/iu);
-    },
-  );
-
   it("gives the three clips distinct direction while preserving the scene", () => {
     const prompts = [0, 1, 2].map((index) => composeSeedancePrompt(sceneRequest, index));
 
@@ -1798,44 +1513,6 @@ describe("Seedance 2.5 scene generation", () => {
       buildSeedanceVideoPayload({ ...sceneRequest, stylePrompt: "Match @Style board" }, 0),
     ).toThrow("unresolved @ references");
   });
-
-  it.skipIf(!seedanceMediaToolsAvailable)(
-    "rejects an unreadable exact recording before starting a paid Seedance task",
-    async () => {
-      const fetchMock = vi.fn<typeof fetch>();
-      vi.stubGlobal("fetch", fetchMock);
-      try {
-        await expect(generateSeedanceOption(
-          {
-            seedanceApiKey: "local-test-key",
-            openAiImageModel: "gpt-image-2",
-            openAiConceptModel: "gpt-5.4-mini",
-            elevenLabsOutputFormat: "mp3_44100_128",
-            source: "Show Maker .env",
-          },
-          {
-            ...sceneRequest,
-            mediaReferences: [{
-              stagingId: "unreadable_exact_audio_123456",
-              name: "Unreadable exact line",
-              mediaKind: "audio",
-              role: "dialogue",
-              mediaUrl: "https://private.example.test/unreadable.wav?signed=yes",
-              durationSeconds: 2.05,
-              preserveExactAudio: true,
-              cueStartSeconds: [1],
-              sourceBytes: Buffer.from("not a readable wave file"),
-              sourceMimeType: "audio/wav",
-            }],
-          },
-          0,
-        )).rejects.toThrow(/could not be decoded|selected exact audio/iu);
-        expect(fetchMock).not.toHaveBeenCalled();
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    },
-  );
 
   it("blocks local and IPv4-mapped download addresses", () => {
     expect(isPrivateNetworkAddress("127.0.0.1")).toBe(true);

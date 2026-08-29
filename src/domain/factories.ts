@@ -252,7 +252,6 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
     prompt: emptyPrompt(),
     durationSeconds: 8,
     allowMusic: false,
-    audioMode: "exact",
     generationMode: "direct",
     storyboard: [],
     generator: createGeneratorSlot("scene-video", "video"),
@@ -262,5 +261,5 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
 }
 
 export function createEmptyDocument(): AppDocument {
-  return { schemaVersion: 4, shows: [] };
+  return { schemaVersion: 5, shows: [] };
 }

@@ -1,10 +1,15 @@
 import {
+  Check,
   ChevronRight,
   Clock3,
+  Code2,
+  Copy,
   MapPin,
   MessageSquareText,
   Package,
   Plus,
+  RefreshCw,
+  ShieldCheck,
   Shirt,
   Sparkles,
   Trash2,
@@ -15,7 +20,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GeneratorCard } from "../components/GeneratorCard";
 import { PromptEditor } from "../components/PromptEditor";
-import { Badge, Button, ConfirmDialog, EmptyState, Field, TextInput } from "../components/ui";
+import { Badge, Button, ConfirmDialog, EmptyState, Field, Modal, TextInput } from "../components/ui";
 import {
   createDialogueLine,
   createStoryboardBeat,
@@ -48,11 +53,13 @@ import type {
   PromptValue,
   ScopeRef,
   Scene,
-  SceneAudioMode,
   ShowProject,
   Variant,
 } from "../domain/model";
-import { requestStoryboardPlan } from "../platform/providers";
+import {
+  requestStoryboardPlan,
+  type ProviderSeedanceRequestPreview,
+} from "../platform/providers";
 import { loadMediaBlob } from "../platform/web/database";
 import { mediaDurationSeconds } from "../platform/web/mediaMetadata";
 import {
@@ -99,6 +106,186 @@ function generatorProvider(show: ShowProject, kind: MediaKind) {
   if (kind === "image") return show.config.providers.image;
   if (kind === "video") return show.config.providers.video;
   return show.config.providers.voice;
+}
+
+function SeedanceRequestPreviewModal({
+  open,
+  loading,
+  error,
+  preview,
+  onOpenChange,
+  onRetry,
+}: {
+  open: boolean;
+  loading: boolean;
+  error?: string;
+  preview?: ProviderSeedanceRequestPreview;
+  onOpenChange: (open: boolean) => void;
+  onRetry: () => void;
+}) {
+  const [selectedOption, setSelectedOption] = useState(1);
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string>();
+
+  useEffect(() => {
+    setSelectedOption(preview?.requests[0]?.option ?? 1);
+    setCopied(false);
+    setCopyError(undefined);
+  }, [preview]);
+
+  const request = preview?.requests.find((candidate) => candidate.option === selectedOption) ??
+    preview?.requests[0];
+  const requestJson = request
+    ? JSON.stringify({
+        endpoint: request.endpoint,
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+      }, null, 2)
+    : "";
+  const copyRequest = async () => {
+    if (!requestJson) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard access is unavailable in this window.");
+      }
+      await navigator.clipboard.writeText(requestJson);
+      setCopied(true);
+      setCopyError(undefined);
+      window.setTimeout(() => setCopied(false), 2_000);
+    } catch (copyFailure) {
+      setCopied(false);
+      setCopyError(
+        copyFailure instanceof Error ? copyFailure.message : "The request could not be copied.",
+      );
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Seedance request preview"
+      description="The exact dry-run request assembled for this scene, before any Seedance task is created."
+      width="large"
+      footer={preview && request ? (
+        <>
+          <Button onClick={onRetry} disabled={loading}>
+            <RefreshCw className={loading ? "spin" : undefined} size={14} />
+            Rebuild request
+          </Button>
+          <Button variant="primary" onClick={() => void copyRequest()}>
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+            {copied ? "Copied" : `Copy option ${request.option} JSON`}
+          </Button>
+        </>
+      ) : undefined}
+    >
+      <div className="seedance-request-preview" aria-live="polite">
+        {loading ? (
+          <div className="seedance-request-preview__loading" role="status">
+            <RefreshCw className="spin" size={22} />
+            <strong>Assembling the Seedance request…</strong>
+            <span>Validating and briefly staging this scene's selected references. No provider generation is started.</span>
+          </div>
+        ) : error ? (
+          <div className="seedance-request-preview__error" role="alert">
+            <TriangleAlert size={20} />
+            <div>
+              <strong>The request could not be assembled</strong>
+              <p>{error}</p>
+              <Button size="small" onClick={onRetry}>
+                <RefreshCw size={13} /> Retry dry run
+              </Button>
+            </div>
+          </div>
+        ) : preview && request ? (
+          <>
+            <div className="seedance-request-preview__safety" role="status">
+              <ShieldCheck size={20} />
+              <div>
+                <strong>No paid task was started</strong>
+                <span>The local API key is redacted. Reference URLs are temporary and may already be expired.</span>
+              </div>
+              <Badge tone="good">Dry run</Badge>
+            </div>
+
+            <div className="seedance-request-preview__summary">
+              <div><span>Requests</span><strong>{preview.requests.length}</strong></div>
+              <div><span>Media references</span><strong>{preview.mediaManifest.length}</strong></div>
+              <div><span>Selected prompt</span><strong>{request.promptLength.toLocaleString()} chars</strong></div>
+              <div><span>Authorization</span><strong>{preview.authorization}</strong></div>
+            </div>
+
+            {preview.requests.length > 1 ? (
+              <div
+                className="seedance-request-preview__tabs"
+                role="tablist"
+                aria-label="Seedance request options"
+              >
+                {preview.requests.map((candidate) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={candidate.option === request.option}
+                    className={candidate.option === request.option ? "is-active" : ""}
+                    key={candidate.option}
+                    onClick={() => setSelectedOption(candidate.option)}
+                  >
+                    Option {candidate.option}
+                    <small>{candidate.promptLength.toLocaleString()} chars</small>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            <section className="seedance-request-preview__section">
+              <div className="seedance-request-preview__section-heading">
+                <div>
+                  <h3>Exact outbound request</h3>
+                  <p>Endpoint, headers, and JSON body as prepared for Seedance. Authorization is intentionally redacted.</p>
+                </div>
+                <Button size="small" onClick={() => void copyRequest()}>
+                  {copied ? <Check size={13} /> : <Copy size={13} />}
+                  {copied ? "Copied" : "Copy JSON"}
+                </Button>
+              </div>
+              {copyError ? <p className="seedance-request-preview__copy-error" role="alert">{copyError}</p> : null}
+              <pre className="seedance-request-preview__code" dir="ltr">
+                <code>{requestJson}</code>
+              </pre>
+            </section>
+
+            <section className="seedance-request-preview__section">
+              <div className="seedance-request-preview__section-heading">
+                <div>
+                  <h3><Code2 size={15} /> media_urls order</h3>
+                  <p>Zero-based indexes below map each URL in the request body to the selected Show Maker asset.</p>
+                </div>
+              </div>
+              {preview.mediaManifest.length ? (
+                <ol className="seedance-request-preview__manifest">
+                  {preview.mediaManifest.map((reference) => (
+                    <li key={`${reference.mediaUrlIndex}-${reference.name}`}>
+                      <code>media_urls[{reference.mediaUrlIndex}]</code>
+                      <span>
+                        <strong dir="auto">{reference.name}</strong>
+                        <small>{reference.mediaKind} · {reference.role}{reference.durationSeconds === undefined ? "" : ` · ${reference.durationSeconds.toFixed(2)}s`}</small>
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="seedance-request-preview__empty">This is a text-to-video request with no media URLs.</p>
+              )}
+            </section>
+          </>
+        ) : (
+          <div className="seedance-request-preview__empty">Build a dry-run request to inspect this scene.</div>
+        )}
+      </div>
+    </Modal>
+  );
 }
 
 function VariantCollection({
@@ -562,7 +749,6 @@ function DialogueCard({
   line,
   index,
   sceneDurationSeconds,
-  audioMode,
   show,
   scope,
   onUpdate,
@@ -571,7 +757,6 @@ function DialogueCard({
   line: DialogueLine;
   index: number;
   sceneDurationSeconds: number;
-  audioMode: SceneAudioMode;
   show: ShowProject;
   scope: ScopeRef;
   onUpdate: (recipe: (line: DialogueLine) => void, label: string, coalesceKey?: string) => void;
@@ -625,9 +810,7 @@ function DialogueCard({
           </Field>
           <Field
             label="Start at"
-            hint={audioMode === "native"
-              ? "Seconds · guides the native speaker timeline"
-              : "Seconds · blank = auto from storyboard beat/order"}
+            hint="Seconds · blank = auto from storyboard beat/order"
           >
             <TextInput
               type="number"
@@ -720,7 +903,7 @@ export function SceneEditor({
   scope: ScopeRef;
   update: EntityUpdate<Scene>;
 }) {
-  const { generate, select, upload } = useGenerationActions(show.id);
+  const { generate, previewSeedanceRequest, select, upload } = useGenerationActions(show.id);
   const referenceOptions = useMemo(
     () => getReferenceOptions(show, scope, "video"),
     [scope, show],
@@ -731,9 +914,12 @@ export function SceneEditor({
   const [planningStoryboard, setPlanningStoryboard] = useState(false);
   const [storyboardError, setStoryboardError] = useState<string>();
   const [pendingInitialBeatIds, setPendingInitialBeatIds] = useState<string[]>([]);
+  const [seedancePreviewOpen, setSeedancePreviewOpen] = useState(false);
+  const [seedancePreviewLoading, setSeedancePreviewLoading] = useState(false);
+  const [seedancePreviewError, setSeedancePreviewError] = useState<string>();
+  const [seedancePreview, setSeedancePreview] = useState<ProviderSeedanceRequestPreview>();
   const startedInitialBeatIds = useRef(new Set<string>());
   const sceneGenerationMode = entity.generationMode === "storyboard" ? "storyboard" : "direct";
-  const sceneAudioMode = entity.audioMode === "native" ? "native" : "exact";
   const storyboardPrompt = useMemo(
     () => composeStoryboardPrompt(entity.prompt, entity.storyboard),
     [entity.prompt, entity.storyboard],
@@ -853,18 +1039,15 @@ export function SceneEditor({
     legacyTakeDurations[cue.sourceBlobId ?? cue.sourceSlotId] === undefined &&
     legacyTakeDurationFailures[cue.sourceBlobId ?? cue.sourceSlotId] !== true
   );
-  const nativeGenerationDisabledReason = sceneAudioMode === "native"
-    ? nativeTimingPending
-      ? "Wait for Show Maker to measure the selected dialogue takes"
-      : nativeTimingUnavailable
-        ? "A selected dialogue take could not be measured; re-upload or regenerate it"
-        : overfullNativeCues.length
-          ? "Native dialogue does not fit its assigned time windows; lengthen the scene or beats"
-          : undefined
-    : undefined;
+  const nativeGenerationDisabledReason = nativeTimingPending
+    ? "Wait for Show Maker to measure the selected dialogue takes"
+    : nativeTimingUnavailable
+      ? "A selected dialogue take could not be measured; re-upload or regenerate it"
+      : overfullNativeCues.length
+        ? "Native dialogue does not fit its assigned time windows; lengthen the scene or beats"
+        : undefined;
   const nativeFitRecommendation = useMemo(() => {
     if (
-      sceneAudioMode !== "native" ||
       !nativeDialoguePlan.length ||
       measuredNativeCueCount !== nativeDialoguePlan.length
     ) return undefined;
@@ -904,7 +1087,6 @@ export function SceneEditor({
     knownDialogueSeconds,
     measuredNativeCueCount,
     nativeDialoguePlan,
-    sceneAudioMode,
     sceneGenerationMode,
   ]);
   const attachedReferenceIds = new Set([
@@ -1000,6 +1182,33 @@ export function SceneEditor({
         : storyboardFramesSelected !== entity.storyboard.length
           ? "Select an opening frame for every storyboard beat"
           : undefined;
+  const seedancePreviewDisabledReason = !entity.prompt.text.trim()
+    ? "Write a scene description first"
+    : sceneGenerationMode === "storyboard" && storyboardDisabledReason
+      ? storyboardDisabledReason
+      : nativeGenerationDisabledReason;
+  const inspectSeedanceRequest = async () => {
+    if (seedancePreviewLoading || seedancePreviewDisabledReason) return;
+    setSeedancePreviewOpen(true);
+    setSeedancePreviewLoading(true);
+    setSeedancePreviewError(undefined);
+    setSeedancePreview(undefined);
+    try {
+      setSeedancePreview(
+        await previewSeedanceRequest(
+          entity.generator.id,
+          generationPrompt,
+          referenceOptions,
+        ),
+      );
+    } catch (error) {
+      setSeedancePreviewError(
+        error instanceof Error ? error.message : "The Seedance request could not be assembled.",
+      );
+    } finally {
+      setSeedancePreviewLoading(false);
+    }
+  };
 
   return (
     <div className="entity-editor">
@@ -1074,63 +1283,20 @@ export function SceneEditor({
             />
             <span>
               <strong>Allow music</strong>
-              <small>{sceneAudioMode === "exact"
-                ? "Permit selected music references and a Seedance-generated score in the native effects bed."
-                : "Permit Seedance to synthesize background music or score in this clip."}</small>
+              <small>Permit Seedance to synthesize background music or score in this clip.</small>
             </span>
           </label>
-          <Field label="Audio output">
-            <div
-              className="scene-audio-mode-picker"
-              role="radiogroup"
-              aria-label="Scene audio output mode"
-            >
-              {([
-                [
-                  "exact",
-                  "Exact dialogue + native effects",
-                  "Seedance creates a non-vocal ambience, foley, and effects bed while using selected line takes for lip-sync; Show Maker then mixes those exact takes into the soundtrack.",
-                ],
-                [
-                  "native",
-                  "Studio-style native audio",
-                  "Seedance is told to use every selected line recording itself while jointly creating lip-sync, ambience, foley, and effects (provider best effort).",
-                ],
-              ] as const).map(([mode, label, description]) => {
-                return (
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-label={`${label}. ${description}`}
-                    aria-checked={sceneAudioMode === mode}
-                    className={sceneAudioMode === mode ? "is-active" : ""}
-                    key={mode}
-                    onClick={() =>
-                      update(
-                        (draft) => {
-                          draft.audioMode = mode;
-                          draft.updatedAt = nowIso();
-                        },
-                        mode === "exact"
-                          ? "Use exact referenced audio"
-                          : "Use Seedance native audio",
-                      )
-                    }
-                  >
-                    <span className="scene-audio-mode-picker__marker" aria-hidden="true" />
-                    <span>
-                      <strong>{label}</strong>
-                      <small>{description}</small>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </Field>
+        </div>
+        <div className="scene-native-audio-note">
+          <Volume2 size={16} />
+          <span>
+            <strong>Seedance native audio</strong>
+            <small>Seedance generates dialogue, lip-sync, ambience, foley, and effects together.</small>
+          </span>
         </div>
       </div>
 
-      {sceneAudioMode === "native" && (overfullNativeCues.length || nativeTimelineIsTight) ? (
+      {overfullNativeCues.length || nativeTimelineIsTight ? (
         <div className="native-audio-warning" role="status">
           <TriangleAlert size={17} />
           <div>
@@ -1172,7 +1338,7 @@ export function SceneEditor({
             ) : null}
           </div>
         </div>
-      ) : sceneAudioMode === "native" && nativeTimingUnavailable ? (
+      ) : nativeTimingUnavailable ? (
         <div className="native-audio-warning" role="status">
           <TriangleAlert size={17} />
           <div>
@@ -1182,6 +1348,27 @@ export function SceneEditor({
           </div>
         </div>
       ) : null}
+
+      <div className="scene-request-inspector">
+        <div className="scene-request-inspector__copy">
+          <Code2 size={18} />
+          <span>
+            <strong>See exactly what Seedance receives</strong>
+            <small>Build the final prompt, headers, media URL order, and request body without starting a paid task.</small>
+          </span>
+        </div>
+        <Button
+          size="small"
+          disabled={Boolean(seedancePreviewDisabledReason) || seedancePreviewLoading}
+          title={seedancePreviewDisabledReason}
+          onClick={() => void inspectSeedanceRequest()}
+        >
+          {seedancePreviewLoading
+            ? <RefreshCw className="spin" size={14} />
+            : <Code2 size={14} />}
+          {seedancePreviewLoading ? "Assembling…" : "Inspect Seedance request"}
+        </Button>
+      </div>
 
       <section className="scene-workflow-section">
         <div className="scene-workflow-section__heading">
@@ -1441,7 +1628,6 @@ export function SceneEditor({
                 line={line}
                 index={index}
                 sceneDurationSeconds={entity.durationSeconds}
-                audioMode={sceneAudioMode}
                 show={show}
                 scope={scope}
                 onUpdate={(recipe, label, coalesceKey) =>
@@ -1478,6 +1664,14 @@ export function SceneEditor({
           />
         )}
       </section>
+      <SeedanceRequestPreviewModal
+        open={seedancePreviewOpen}
+        loading={seedancePreviewLoading}
+        error={seedancePreviewError}
+        preview={seedancePreview}
+        onOpenChange={setSeedancePreviewOpen}
+        onRetry={() => void inspectSeedanceRequest()}
+      />
     </div>
   );
 }

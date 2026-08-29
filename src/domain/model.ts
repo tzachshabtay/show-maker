@@ -66,8 +66,6 @@ export interface GenerationSnapshot {
   seedanceChannel?: SeedanceReferenceChannel;
   /** Optional on batches created before per-scene music control. */
   allowMusic?: boolean;
-  /** Optional on batches created before exact referenced-audio mixing. */
-  audioMode?: SceneAudioMode;
   /** Locked dialog metadata for the selected recording, if this is a line-reading batch. */
   dialogueCharacterId?: string;
   dialogueCharacterName?: string;
@@ -180,8 +178,6 @@ export interface DialogueLine extends BaseEntity {
 }
 
 export type SceneGenerationMode = "direct" | "storyboard";
-export type SceneAudioMode = "exact" | "native";
-
 export interface StoryboardBeat extends BaseEntity {
   durationSeconds: number;
   prompt: PromptValue;
@@ -193,8 +189,6 @@ export interface Scene extends BaseEntity {
   prompt: PromptValue;
   durationSeconds: number;
   allowMusic: boolean;
-  /** Optional for projects created before exact referenced-audio mixing. */
-  audioMode?: SceneAudioMode;
   generationMode: SceneGenerationMode;
   storyboard: StoryboardBeat[];
   generator: GeneratorSlot;
@@ -302,7 +296,7 @@ export interface ShowProject extends BaseEntity {
 }
 
 export interface AppDocument {
-  schemaVersion: 4;
+  schemaVersion: 5;
   shows: ShowProject[];
 }
 

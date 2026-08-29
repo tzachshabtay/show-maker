@@ -47,10 +47,6 @@ export interface ProviderMediaReference {
   mediaKind: "image" | "audio" | "video";
   role: GenerationMediaReferenceRole;
   description?: string;
-  /** Mix this selected dialogue take into the returned video after generation. */
-  preserveExactAudio?: boolean;
-  /** One staged audio asset may be reused at multiple points in the scene. */
-  cueStartSeconds?: number[];
 }
 
 export interface ProviderNativeDialogueCue {
@@ -77,7 +73,6 @@ export interface ProviderGenerationRequest {
   canvas: { width: number; height: number };
   durationSeconds?: number;
   allowMusic?: boolean;
-  audioMode?: "exact" | "native";
   nativeDialogue?: ProviderNativeDialogueCue[];
   voiceId?: string;
   speechText?: string;
@@ -100,6 +95,35 @@ export interface ProviderGenerationOption {
   previewText?: string;
   languageCode?: string;
   error?: string;
+}
+
+export interface ProviderSeedanceRequestPreview {
+  paidTaskStarted: false;
+  authorization: "redacted";
+  mediaManifest: Array<{
+    mediaUrlIndex: number;
+    name: string;
+    mediaKind: "image" | "audio" | "video";
+    role: string;
+    durationSeconds?: number;
+  }>;
+  requests: Array<{
+    option: number;
+    endpoint: string;
+    method: "POST";
+    headers: Record<string, string>;
+    promptLength: number;
+    body: {
+      mode: "text-to-video" | "media-to-video";
+      channel: "standard" | "real";
+      prompt: string;
+      media_urls?: string[];
+      aspect_ratio: string;
+      duration: string;
+      resolution: string;
+      generate_audio: boolean;
+    };
+  }>;
 }
 
 export interface ProviderStoryboardReference {
@@ -284,6 +308,17 @@ export async function requestProviderGeneration(
     body: JSON.stringify(request),
   }, request.purpose === "scene-video" ? 35 * 60_000 : 180_000);
   return (await responseJson<{ options: ProviderGenerationOption[] }>(response)).options;
+}
+
+export async function requestSeedancePreview(
+  request: ProviderGenerationRequest,
+): Promise<ProviderSeedanceRequestPreview> {
+  const response = await fetchWithTimeout("/api/providers/seedance/preview", {
+    method: "POST",
+    headers: providerMutationHeaders(),
+    body: JSON.stringify(request),
+  }, 10 * 60_000);
+  return (await responseJson<{ preview: ProviderSeedanceRequestPreview }>(response)).preview;
 }
 
 export async function requestStoryboardPlan(

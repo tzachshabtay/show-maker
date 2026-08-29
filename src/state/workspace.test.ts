@@ -64,7 +64,7 @@ describe("workspace schema migration", () => {
       migrated.future[0]?.document,
     ];
 
-    expect(documents.map((document) => document?.schemaVersion)).toEqual([4, 4, 4]);
+    expect(documents.map((document) => document?.schemaVersion)).toEqual([5, 5, 5]);
     expect(documents.map((document) => document?.shows[0]?.id)).toEqual([
       "show-past",
       "show-present",
@@ -90,6 +90,78 @@ describe("workspace schema migration", () => {
       expect(document?.shows[0]?.episodes[0]?.library.scenes[0]?.generationMode).toBe("direct");
       expect(document?.shows[0]?.episodes[0]?.library.scenes[0]?.storyboard).toEqual([]);
     });
+  });
+
+  it("removes legacy scene and snapshot audio modes across common, episodes, undo, and redo", () => {
+    const makeDocument = (suffix: string, audioMode: "exact" | "native") => {
+      const show = createShow(`Legacy audio ${suffix}`);
+      const commonScene = createEntity("scenes", 1) as Scene;
+      const episodeScene = createEntity("scenes", 1) as Scene;
+      (commonScene as Scene & { audioMode?: string }).audioMode = audioMode;
+      (episodeScene as Scene & { audioMode?: string }).audioMode = audioMode;
+      commonScene.generator.batches.push({
+        id: `batch-${suffix}`,
+        requestedAt: "2026-08-29T00:00:00.000Z",
+        status: "complete",
+        candidates: [{
+          id: `candidate-${suffix}`,
+          mediaKind: "video",
+          source: "generated",
+          status: "complete",
+          label: "Option 1",
+          createdAt: "2026-08-29T00:00:00.000Z",
+          previewSeed: suffix,
+          snapshot: {
+            prompt: "Legacy scene",
+            referenceIds: [],
+            stylePrompt: "",
+            styleReferenceIds: [],
+            configRevision: 1,
+            capturedAt: "2026-08-29T00:00:00.000Z",
+            audioMode,
+          } as unknown as NonNullable<
+            typeof commonScene.generator.batches[number]["candidates"][number]["snapshot"]
+          >,
+        }],
+      });
+      show.common.scenes.push(commonScene);
+      const episode = createEpisode("Pilot", 1);
+      episode.library.scenes.push(episodeScene);
+      show.episodes.push(episode);
+      return {
+        schemaVersion: 4,
+        shows: [show],
+      } as unknown as AppDocument;
+    };
+    const history: WorkspaceHistory = {
+      past: [{
+        document: makeDocument("past", "exact"),
+        label: "Past edit",
+        timestamp: 1,
+      }],
+      present: makeDocument("present", "native"),
+      future: [{
+        document: makeDocument("future", "exact"),
+        label: "Future edit",
+        timestamp: 2,
+      }],
+    };
+
+    const migrated = migrateWorkspaceHistory(history);
+    for (const document of [
+      migrated.past[0]?.document,
+      migrated.present,
+      migrated.future[0]?.document,
+    ]) {
+      expect(document?.schemaVersion).toBe(5);
+      expect(document?.shows[0]?.common.scenes[0]).not.toHaveProperty("audioMode");
+      expect(document?.shows[0]?.episodes[0]?.library.scenes[0])
+        .not.toHaveProperty("audioMode");
+      expect(
+        document?.shows[0]?.common.scenes[0]?.generator.batches[0]
+          ?.candidates[0]?.snapshot,
+      ).not.toHaveProperty("audioMode");
+    }
   });
 
   it("preserves valid generation defaults and repairs invalid persisted values", () => {
@@ -125,7 +197,7 @@ describe("workspace schema migration", () => {
     } as unknown as WorkspaceHistory;
 
     const migrated = migrateWorkspaceHistory(history);
-    expect(migrated.present.schemaVersion).toBe(4);
+    expect(migrated.present.schemaVersion).toBe(5);
     expect(migrated.present.shows[0]?.config.generationDefaults).toEqual({
       images: 1,
       sounds: 2,
@@ -150,7 +222,7 @@ describe("workspace schema migration", () => {
   it("preserves an in-progress audition-script edit even while it is temporarily invalid", () => {
     const show = createShow("Draft Script");
     show.config.language.voicePreviewText = "עדיין בעריכה";
-    const document: AppDocument = { schemaVersion: 4, shows: [show] };
+    const document: AppDocument = { schemaVersion: 5, shows: [show] };
     const history: WorkspaceHistory = { past: [], present: document, future: [] };
 
     expect(
@@ -200,7 +272,7 @@ describe("workspace schema migration", () => {
     show.common.characters.push(character);
     const history: WorkspaceHistory = {
       past: [],
-      present: { schemaVersion: 4, shows: [show] },
+      present: { schemaVersion: 5, shows: [show] },
       future: [],
     };
 

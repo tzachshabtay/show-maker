@@ -15,12 +15,11 @@ import type {
   ShowConfig,
 } from "../domain/model";
 import {
-  exactAudioCueStarts,
   nativeDialogueCues,
   orderedImagePromptReferences,
   previousStoryboardBeatContext,
   referenceText,
-  scenePromptWithExactDialogue,
+  scenePromptWithNativeDialogue,
   seedanceChannelForShow,
   seedanceReferenceDescription,
   verbatimDialogueReferenceName,
@@ -266,12 +265,11 @@ describe("storyboard generation references", () => {
     ]);
   });
 
-  it("collects every storyboard reuse time for one selected exact dialogue take", () => {
-    const show = createShow("Repeated exact dialogue");
+  it("collects every storyboard reuse window for one selected native dialogue take", () => {
+    const show = createShow("Repeated native dialogue");
     const scene = createEntity("scenes", 1);
     if (scene.kind !== "scene") throw new Error("Expected a scene");
     scene.durationSeconds = 10;
-    scene.audioMode = "exact";
     scene.generationMode = "storyboard";
     const line = createDialogueLine(1);
     line.generator = selectedSlot(
@@ -302,24 +300,19 @@ describe("storyboard generation references", () => {
     ];
     show.common.scenes.push(scene);
 
-    expect(exactAudioCueStarts(
+    expect(nativeDialogueCues(
       show,
       scene.generator,
       scene.prompt,
       [option],
-    ).get(line.generator.id)).toEqual([0, 4]);
-
-    scene.audioMode = "native";
-    expect(exactAudioCueStarts(
-      show,
-      scene.generator,
-      scene.prompt,
-      [option],
-    ).size).toBe(0);
+    ).map((cue) => ({ start: cue.startSeconds, end: cue.endSeconds }))).toEqual([
+      { start: 0, end: 4 },
+      { start: 4, end: 10 },
+    ]);
   });
 
-  it("keeps exact dialogue wording and speaker identity in the Seedance scene prompt", () => {
-    const show = createShow("Exact dialogue prompt");
+  it("replaces dialogue pills with an authoritative native-script marker", () => {
+    const show = createShow("Native dialogue prompt");
     const character = createEntity("characters", 1);
     if (character.kind !== "character") throw new Error("Expected a character");
     character.name = "Rachel";
@@ -347,17 +340,13 @@ describe("storyboard generation references", () => {
       referenceAttachments: [{ id: option.id, label: option.label }],
     };
 
-    const prepared = scenePromptWithExactDialogue(show, prompt, [option]);
+    const prepared = scenePromptWithNativeDialogue(show, prompt, [option]);
 
-    expect(prepared).toContain("[Exact dialogue — Rachel: “Hold your positions.”]");
-    expect(prepared).not.toContain(`@${option.label}`);
-
-    const nativePrepared = scenePromptWithExactDialogue(show, prompt, [option], false);
-    expect(nativePrepared).toContain(
-      "[Rachel speaks per timed script]",
+    expect(prepared).toContain(
+      "[Rachel speaks the authoritative timed line below]",
     );
-    expect(nativePrepared).not.toContain("{Hold your positions.}");
-    expect(nativePrepared).not.toContain("[Exact dialogue");
+    expect(prepared).not.toContain(`@${option.label}`);
+    expect(prepared).not.toContain("Hold your positions.");
   });
 
   it("keeps each non-dialogue reference at its inline position as natural provider language", () => {
@@ -384,11 +373,11 @@ describe("storyboard generation references", () => {
       available: true,
       scope: "common",
     };
-    const prepared = scenePromptWithExactDialogue(show, {
+    const prepared = scenePromptWithNativeDialogue(show, {
       text: `The captain enters @${option.label} and looks around.`,
       referenceIds: [option.id],
       referenceAttachments: [{ id: option.id, label: option.label }],
-    }, [option], false);
+    }, [option]);
 
     expect(prepared).toContain(
       "[location ref: 'Command bridge']",
@@ -409,7 +398,6 @@ describe("storyboard generation references", () => {
     rachel.name = "Rachel";
     uri.name = "Uri";
     show.common.characters.push(rachel, uri);
-    scene.audioMode = "native";
     scene.durationSeconds = 6;
     scene.generationMode = "storyboard";
 
@@ -499,7 +487,6 @@ describe("storyboard generation references", () => {
       startSeconds: 5.243,
       endSeconds: 6,
     });
-    expect(exactAudioCueStarts(show, scene.generator, scene.prompt, options).size).toBe(0);
   });
 
   it("uses the selected recording snapshot after the editable line is changed", () => {
@@ -544,11 +531,14 @@ describe("storyboard generation references", () => {
       referenceAttachments: [{ id: option.id, label: option.label }],
     };
 
-    const prepared = scenePromptWithExactDialogue(show, prompt, [option]);
+    const [cue] = nativeDialogueCues(show, scene.generator, prompt, [option]);
 
-    expect(prepared).toContain("Rachel");
-    expect(prepared).toContain("Hold your positions.");
-    expect(prepared).not.toContain("Take us home.");
+    expect(cue).toMatchObject({
+      speaker: "Rachel",
+      text: "Hold your positions.",
+      direction: "Firm, controlled command",
+    });
+    expect(cue?.text).not.toBe("Take us home.");
   });
 
   it("does not treat legacy director notes as words in the selected recording", () => {
@@ -586,19 +576,19 @@ describe("storyboard generation references", () => {
       referenceAttachments: [{ id: option.id, label: option.label }],
     };
 
-    const prepared = scenePromptWithExactDialogue(show, prompt, [option]);
+    const [cue] = nativeDialogueCues(show, scene.generator, prompt, [option]);
 
-    expect(prepared).toContain("Hold your positions.");
-    expect(prepared).not.toContain("Director notes");
-    expect(prepared).not.toContain("Firm, controlled command");
+    expect(cue?.text).toBe("Hold your positions.");
+    expect(cue?.text).not.toContain("Director notes");
+    expect(cue?.text).not.toContain("Firm, controlled command");
+    expect(cue?.direction).toBe("Firm, controlled command");
   });
 
-  it("keeps repeated direct-scene uses of one selected recording as separate cues", () => {
+  it("keeps repeated direct-scene uses of one selected recording as separate native cues", () => {
     const show = createShow("Repeated direct dialogue");
     const scene = createEntity("scenes", 1);
     if (scene.kind !== "scene") throw new Error("Expected a scene");
     scene.durationSeconds = 10;
-    scene.audioMode = "exact";
     scene.generationMode = "direct";
     const line = createDialogueLine(1);
     line.generator = selectedSlot("dialogue-audio", "Again.", "audio").slot;
@@ -623,67 +613,14 @@ describe("storyboard generation references", () => {
       ],
     };
 
-    expect(exactAudioCueStarts(show, scene.generator, prompt, [option]).get(
-      line.generator.id,
+    expect(nativeDialogueCues(show, scene.generator, prompt, [option]).map(
+      (cue) => cue.startSeconds,
     )).toEqual([0, 5]);
 
     line.cueStartSeconds = 2;
-    expect(exactAudioCueStarts(show, scene.generator, prompt, [option]).get(
-      line.generator.id,
-    )).toEqual([2, 5]);
-  });
-
-  it("leaves music in the native bed without shifting exact dialogue", () => {
-    const show = createShow("Parallel exact music");
-    const scene = createEntity("scenes", 1);
-    const music = createEntity("music", 1);
-    if (scene.kind !== "scene" || music.kind !== "music") {
-      throw new Error("Expected a scene and music asset");
-    }
-    scene.durationSeconds = 8;
-    scene.audioMode = "exact";
-    scene.allowMusic = true;
-    music.generator = selectedSlot("music-audio", "Long opening score", "audio").slot;
-    show.common.music.push(music);
-    const line = createDialogueLine(1);
-    line.generator = selectedSlot("dialogue-audio", "Launch now.", "audio").slot;
-    scene.dialogueLines.push(line);
-    show.common.scenes.push(scene);
-    const options: ReferenceOption[] = [
-      {
-        id: `slot:${music.generator.id}`,
-        stableTargetId: music.generator.id,
-        label: "Opening score",
-        detail: "Selected audio",
-        path: ["Common", "Music", music.name],
-        mediaKind: "audio",
-        available: true,
-        scope: "common",
-      },
-      {
-        id: `slot:${line.generator.id}`,
-        stableTargetId: line.generator.id,
-        label: "Launch now.",
-        detail: "Selected audio",
-        path: ["Common", "Scenes", scene.name, "Dialog lines"],
-        mediaKind: "audio",
-        available: true,
-        scope: "common",
-      },
-    ];
-    const prompt = {
-      text: "The score begins @Opening score as the captain says @Launch now.",
-      referenceIds: options.map((option) => option.id),
-      referenceAttachments: options.map((option) => ({
-        id: option.id,
-        label: option.label,
-      })),
-    };
-
-    const cues = exactAudioCueStarts(show, scene.generator, prompt, options);
-
-    expect(cues.get(music.generator.id)).toBeUndefined();
-    expect(cues.get(line.generator.id)).toEqual([0]);
+    expect(nativeDialogueCues(show, scene.generator, prompt, [option]).map(
+      (cue) => cue.startSeconds,
+    )).toEqual([2, 7]);
   });
 
   it("keeps an explicitly reused storyboard frame's source description", () => {

@@ -13,7 +13,8 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - Character sheets, voices, and outfit variants
 - Location, object, music, and sound-effect variants
 - Direct or storyboard-first scene video generation, duration, ordered dialog lines, character assignment, director notes, and line readings
-- Exact referenced-audio scene output with storyboard-aware cue timing, optional per-line start overrides, and a clearly labeled native Seedance-audio alternative
+- Native Seedance picture-and-sound generation with storyboard-aware dialogue timing and optional per-line start overrides
+- A no-charge Seedance request inspector that shows the fully composed prompt, ordered media manifest, and redacted provider payload before generation
 - AI storyboard planning with editable timed beats, per-beat opening-frame batches, selection, regeneration, and uploads
 - Context-filtered `@` reference explorer backed by stable IDs
 - Episode timelines containing local scenes and live-linked Common scenes
@@ -29,25 +30,26 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 Seedance 2.5 scene generation is connected through Seedance2AI. Each Generate action creates the show's configured number of independently directed video options, polls their tasks, downloads completed clips immediately, and stores them in the app's local media library.
 
 Storyboard-first scenes use the existing OpenAI planning credential to turn the
-scene brief into whole-second beats that exactly fill the clip duration. Exact
+scene brief into whole-second beats that fill the clip duration. Attached
 `@` references survive planning, each beat receives its own styled opening-frame
 image batch, and the final Seedance request includes the cumulative timed
 storyboard plus the selected frames in order. Image, audio, voice, and video
 references mentioned by individual beats remain attached to the final scene.
 
-Scenes default to **Exact referenced audio**. In that mode, selected dialog
-readings, sound effects, and music are still sent to Seedance as synchronization
-references, but Seedance's generative soundtrack is disabled. Show Maker first
-decodes and preflights the selected recordings, requests silent picture, then
-mixes the original local clips onto the returned video at their storyboard cue
-times. A dialog line's optional **Start at** value overrides automatic timing;
-leaving it blank uses the containing beat and reference order. This preserves
-the selected words, speaker performance, and cue timing (with normal AAC output
-encoding), although Seedance cannot guarantee exact lip shapes. Choose
-**Seedance native audio** when a newly synthesized soundtrack is preferable and
-voice or wording drift is acceptable. Exact mode contains only explicitly
-referenced audio: attach the desired sound effects, and enable **Allow music**
-before attaching a music cue. It does not retain Seedance-generated ambience.
+Scenes use Seedance's native picture-and-sound path. Selected dialogue readings
+are sent as audio references alongside an authoritative timed script; selected
+sound effects and music are sent as generative audio guidance. A dialog line's
+optional **Start at** value overrides automatic timing, while leaving it blank
+uses the containing beat and reference order. Seedance receives the requested
+language, speaker, words, and time windows as prompt instructions, but its public
+API has no structured transcript, speaker-binding, language-code, or unchanged
+audio-playback field. Wording, voice identity, and lip sync therefore remain
+best effort. Enable **Allow music** before attaching a music reference.
+
+The scene editor's **Inspect Seedance request** action runs the same local media
+staging, validation, ordering, and prompt-composition path as Generate, then
+stops before starting any provider task. It displays the complete request for
+each configured option with authorization redacted.
 
 ## Run the browser preview
 
@@ -131,10 +133,9 @@ the saved source asset remains unchanged. Combined reference audio/video
 duration must not exceed 30 seconds. Set **Seedance reference channel** to
 **Real people** in show configuration whenever an attached image or video
 contains a real person; the provider requires that channel for realistic human
-faces. Audio padding, validation, exact-audio preflight, and final soundtrack
-mixing use the local `ffmpeg` and `ffprobe` executables. Exact mode decodes the
-full mix before a paid Seedance task is submitted and fails safely if either
-required executable or a selected recording is unusable. See the provider's
+faces. Audio padding and media validation use the local `ffmpeg` and `ffprobe`
+executables and fail safely before a paid Seedance task is submitted if a
+selected reference is unusable. See the provider's
 [public API contract](https://www.seedance2ai.io/llms-api.txt).
 
 OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by the configured number of billable image requests; other image generators use the same image-option default. ElevenLabs Voice Design is requested once and Show Maker retains up to the configured number of auditionable previews, so lowering the sound count does not necessarily reduce that provider call's work. A preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**. Image, sound, and video defaults are independently configurable from one to three options per show; video options are separate paid jobs.
@@ -181,5 +182,5 @@ Generated and uploaded media should remain immutable. Regeneration adds a batch;
 - Common scenes remain linked when inserted into episodes.
 - Episode content can reference Common content and its own episode, not other episodes.
 - Character voice options represent reusable voice identities; dialog options are individual readings.
-- A scene resolves to one selected video clip with ordered dialog assets. Exact referenced-audio mixing is applied per generated scene; episode-wide leveling and transitions remain future render-pipeline work.
+- A scene resolves to one selected video clip with ordered dialog assets. Episode-wide leveling and transitions remain future render-pipeline work.
 - Preview concatenates selected proxies; Render uses selected full-quality media.

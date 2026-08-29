@@ -31,11 +31,14 @@ import {
   promoteDesignedVoice,
   releaseProviderMedia,
   requestProviderGeneration,
+  requestSeedancePreview,
   stageProviderMedia,
   type GenerationReferencePayload,
+  type ProviderGenerationRequest,
   type ProviderNativeDialogueCue,
   type ProviderGenerationOption,
   type ProviderMediaReference,
+  type ProviderSeedanceRequestPreview,
 } from "../platform/providers";
 import { loadMediaBlob, saveMediaBlob } from "../platform/web/database";
 import { mediaDurationSeconds } from "../platform/web/mediaMetadata";
@@ -372,10 +375,6 @@ function orderedReferencedSlots(
     .filter((slot): slot is GeneratorSlot => Boolean(slot));
 }
 
-function exactAudioRole(role: ProviderMediaReference["role"]) {
-  return role === "dialogue";
-}
-
 export function verbatimDialogueReferenceName(
   speaker: string,
   text: string,
@@ -386,114 +385,6 @@ export function verbatimDialogueReferenceName(
     `${speaker} verbatim dialogue [${takeKey}] — ${text.replace(/\s+/gu, " ").trim()}`,
     200,
   );
-}
-
-function sceneAudioCueStarts(
-  show: ShowProject,
-  sceneSlot: GeneratorSlot,
-  prompt: PromptValue,
-  referenceOptions: ReferenceOption[],
-  includeRole: (role: ProviderMediaReference["role"]) => boolean = exactAudioRole,
-) {
-  const context = findGenerationContext(show, sceneSlot.id);
-  const cues = new Map<string, number[]>();
-  if (sceneSlot.purpose !== "scene-video") {
-    return cues;
-  }
-  const sceneDuration = context?.durationSeconds ?? 0;
-  const addCue = (slot: GeneratorSlot, startSeconds: number) => {
-    if (!Number.isFinite(startSeconds) || startSeconds < 0 || sceneDuration <= 0) {
-      return undefined;
-    }
-    const bounded = Math.min(startSeconds, Math.max(0, sceneDuration - 0.001));
-    const rounded = Math.round(bounded * 1000) / 1000;
-    const existing = cues.get(slot.id) ?? [];
-    if (!existing.includes(rounded)) cues.set(slot.id, [...existing, rounded]);
-    return rounded;
-  };
-  const explicitDialogueCue = (slot: GeneratorSlot) => {
-    const cue = context?.dialogueLines?.find(
-      (line) => line.generator.id === slot.id,
-    )?.cueStartSeconds;
-    return Number.isFinite(cue) ? cue as number : undefined;
-  };
-  const explicitCueApplied = new Set<string>();
-
-  let beatStart = 0;
-  for (const beat of context?.storyboard ?? []) {
-    const exactEntries = orderedReferencedSlots(show, beat.prompt, referenceOptions)
-      .map((referencedSlot) => ({
-        referencedSlot,
-        role: mediaReferenceRole(sceneSlot, referencedSlot, false),
-      }))
-      .filter(({ role }) => includeRole(role));
-    for (const { referencedSlot, role } of exactEntries) {
-      if (role === "music") addCue(referencedSlot, beatStart);
-    }
-    const timedEntries = exactEntries.filter(({ role }) => role !== "music");
-    const spacing = beat.durationSeconds / Math.max(1, timedEntries.length);
-    let previousStart = beatStart;
-    timedEntries.forEach(({ referencedSlot }, index) => {
-      const explicit = explicitDialogueCue(referencedSlot);
-      if (explicit !== undefined && !explicitCueApplied.has(referencedSlot.id)) {
-        addCue(referencedSlot, explicit);
-        explicitCueApplied.add(referencedSlot.id);
-        previousStart = Math.max(previousStart, explicit);
-        return;
-      }
-      previousStart = addCue(
-        referencedSlot,
-        Math.max(
-          beatStart + index * spacing,
-          index === 0 ? beatStart : previousStart + 0.001,
-        ),
-      ) ?? previousStart;
-    });
-    beatStart += beat.durationSeconds;
-  }
-
-  const fallbackEntries = orderedReferencedSlots(show, prompt, referenceOptions)
-    .map((referencedSlot) => ({
-      referencedSlot,
-      role: mediaReferenceRole(sceneSlot, referencedSlot, false),
-    }))
-    .filter(({ role }) => includeRole(role));
-  const storyboardSlotIds = new Set(cues.keys());
-  const directEntries = fallbackEntries.filter(
-    ({ referencedSlot }) => !storyboardSlotIds.has(referencedSlot.id),
-  );
-  for (const { referencedSlot, role } of directEntries) {
-    if (role === "music") addCue(referencedSlot, 0);
-  }
-  const timedDirectEntries = directEntries.filter(({ role }) => role !== "music");
-  const fallbackSpacing = sceneDuration / Math.max(1, timedDirectEntries.length);
-  let previousStart = 0;
-  timedDirectEntries.forEach(({ referencedSlot }, index) => {
-    const explicit = explicitDialogueCue(referencedSlot);
-    if (explicit !== undefined && !explicitCueApplied.has(referencedSlot.id)) {
-      addCue(referencedSlot, explicit);
-      explicitCueApplied.add(referencedSlot.id);
-      previousStart = Math.max(previousStart, explicit);
-      return;
-    }
-    previousStart = addCue(
-      referencedSlot,
-      Math.max(index * fallbackSpacing, index === 0 ? 0 : previousStart + 0.001),
-    ) ?? previousStart;
-  });
-  return cues;
-}
-
-export function exactAudioCueStarts(
-  show: ShowProject,
-  sceneSlot: GeneratorSlot,
-  prompt: PromptValue,
-  referenceOptions: ReferenceOption[],
-) {
-  if (findGenerationContext(show, sceneSlot.id)?.audioMode === "native") {
-    return new Map<string, number[]>();
-  }
-  return sceneAudioCueStarts(show, sceneSlot, prompt, referenceOptions);
 }
 
 export interface NativeDialogueCuePlan extends ProviderNativeDialogueCue {
@@ -515,10 +406,7 @@ export function nativeDialogueCues(
   durationOverrides: Readonly<Record<string, number>> = {},
 ): NativeDialogueCuePlan[] {
   const context = findGenerationContext(show, sceneSlot.id);
-  if (
-    sceneSlot.purpose !== "scene-video" ||
-    context?.audioMode !== "native"
-  ) return [];
+  if (sceneSlot.purpose !== "scene-video" || !context) return [];
 
   const sceneDuration = context.durationSeconds ?? 0;
   type NativeEntry = Omit<NativeDialogueCuePlan, "startSeconds" | "endSeconds"> & {
@@ -707,11 +595,10 @@ function inlineSeedanceReference(
   }
 }
 
-export function scenePromptWithExactDialogue(
+export function scenePromptWithNativeDialogue(
   show: ShowProject,
   prompt: PromptValue,
   referenceOptions: ReferenceOption[],
-  preserveExactAudio = true,
 ) {
   let result = prompt.text;
   const occurrences = promptReferenceOccurrences(prompt, referenceOptions);
@@ -722,9 +609,7 @@ export function scenePromptWithExactDialogue(
       : undefined;
     const spokenText = dialogue?.spokenText.replace(/\s+/gu, " ");
     const replacement = dialogue && spokenText
-      ? preserveExactAudio
-        ? `[Exact dialogue — ${dialogue.characterName}: “${spokenText}”]`
-        : `[${dialogue.characterName} speaks per timed script]`
+      ? `[${dialogue.characterName} speaks the authoritative timed line below]`
       : inlineSeedanceReference(
           referencedSlot
             ? mediaReferenceRole(
@@ -763,7 +648,6 @@ async function resolveSeedanceReferenceSources(
 ): Promise<SeedanceReferenceSource[]> {
   if (slot.purpose !== "scene-video") return [];
   const context = findGenerationContext(show, slot.id);
-  const cueStarts = exactAudioCueStarts(show, slot, prompt, referenceOptions);
   const references: SeedanceReferenceSource[] = [];
   const usedBlobIds = new Set<string>();
 
@@ -773,8 +657,7 @@ async function resolveSeedanceReferenceSources(
   ) => {
     const requestedRole = mediaReferenceRole(slot, referencedSlot, implicit);
     const dialogue = selectedDialogueReferenceForSlot(show, referencedSlot);
-    const nativeDialogueSample = context?.audioMode === "native" &&
-      requestedRole === "dialogue" && dialogue;
+    const nativeDialogueSample = requestedRole === "dialogue" && dialogue;
     const role = nativeDialogueSample ? "verbatim-dialogue" : requestedRole;
     const candidate = selectedCandidate(referencedSlot);
     const option = referenceOptions.find(
@@ -807,12 +690,6 @@ async function resolveSeedanceReferenceSources(
         `${name} is a music reference, but Allow music is off. Enable Allow music or remove that reference.`,
       );
     }
-    const exactCueStarts = cueStarts.get(referencedSlot.id);
-    const preserveExactAudio =
-      mediaKind === "audio" &&
-      context?.audioMode !== "native" &&
-      exactAudioRole(role) &&
-      Boolean(exactCueStarts?.length);
     const description = nativeDialogueSample
       ? compactReferenceDescription(
           [
@@ -822,25 +699,6 @@ async function resolveSeedanceReferenceSources(
               : undefined,
             "Use this supplied recording itself as the scene dialogue. Preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery; do not resynthesize, paraphrase, translate, time-stretch, or replace it. Animate the named speaker's mouth to this exact recording.",
           ].filter(Boolean).join(" "),
-          MAX_SEEDANCE_REFERENCE_DESCRIPTION_LENGTH,
-        )
-      : dialogue && sentence
-      ? compactReferenceDescription(
-          preserveExactAudio
-            ? [
-                `Verbatim selected performance by ${dialogue.characterName}: “${sentence}”.`,
-                dialogue.direction
-                  ? `Director notes: ${dialogue.direction}.`
-                  : undefined,
-                "Match mouth movement and timing to this recording. Do not paraphrase, translate, recast, or invent speech.",
-              ].filter(Boolean).join(" ")
-            : [
-                `Requested dialogue by ${dialogue.characterName}: “${sentence}”.`,
-                dialogue.direction
-                  ? `Director notes: ${dialogue.direction}.`
-                  : undefined,
-                "Use the selected take as generative speaker, emotion, cadence, and timing guidance.",
-              ].filter(Boolean).join(" "),
           MAX_SEEDANCE_REFERENCE_DESCRIPTION_LENGTH,
         )
       : seedanceReferenceDescription(
@@ -856,9 +714,6 @@ async function resolveSeedanceReferenceSources(
       mediaKind,
       role,
       description,
-      ...(preserveExactAudio
-        ? { preserveExactAudio: true, cueStartSeconds: exactCueStarts }
-        : {}),
     });
     if (!nativeDialogueSample) usedBlobIds.add(candidate.blobId);
   };
@@ -969,6 +824,127 @@ export function referenceText(
   return Array.from(new Set(values));
 }
 
+async function prepareProviderGenerationRequest(
+  currentShow: ShowProject,
+  currentSlot: GeneratorSlot,
+  prompt: PromptValue,
+  referenceOptions: ReferenceOption[],
+  optionCount: number,
+  explorationKey: string,
+): Promise<{
+  request: ProviderGenerationRequest;
+  stagedReferenceIds: string[];
+}> {
+  const context = findGenerationContext(currentShow, currentSlot.id);
+  const stagedReferenceIds: string[] = [];
+  try {
+    const voiceCandidate = context?.dialogue?.character
+      ? selectedCandidate(context.dialogue.character.voice)
+      : undefined;
+    const imageReferences = await resolveImageReferences(
+      currentShow,
+      currentSlot,
+      prompt,
+      referenceOptions,
+    );
+    const mediaReferences: ProviderMediaReference[] = [];
+    const seedanceSources = await resolveSeedanceReferenceSources(
+      currentShow,
+      currentSlot,
+      prompt,
+      referenceOptions,
+    );
+    for (const source of seedanceSources) {
+      const staged = await stageProviderMedia(source.blob, source.mediaKind);
+      stagedReferenceIds.push(staged.stagingId);
+      mediaReferences.push({
+        stagingId: staged.stagingId,
+        name: source.name,
+        mediaKind: source.mediaKind,
+        role: source.role,
+        description: source.description,
+      });
+    }
+    const nativeDialogue = currentSlot.purpose === "scene-video"
+      ? (await nativeDialogueCuesWithMeasuredDurations(
+          currentShow,
+          currentSlot,
+          prompt,
+          referenceOptions,
+        )).map((cue) => ({
+          speaker: cue.speaker,
+          text: cue.text,
+          ...(cue.direction ? { direction: cue.direction } : {}),
+          referenceName: verbatimDialogueReferenceName(
+            cue.speaker,
+            cue.text,
+            cue.sourceSlotId,
+          ),
+          startSeconds: cue.startSeconds,
+          endSeconds: cue.endSeconds,
+        }))
+      : undefined;
+    return {
+      stagedReferenceIds,
+      request: {
+        purpose: currentSlot.purpose,
+        prompt: currentSlot.purpose === "scene-video"
+          ? scenePromptWithNativeDialogue(
+              currentShow,
+              prompt,
+              referenceOptions,
+            )
+          : prompt.text,
+        stylePrompt: currentSlot.purpose === "scene-video"
+          ? stripAttachedReferenceTokens(currentShow.config.stylePrompt, referenceOptions)
+          : currentShow.config.stylePrompt.text,
+        referenceText: Array.from(new Set([
+          previousStoryboardBeatContext(context?.previousStoryboardBeat),
+          ...referenceText(
+            currentShow,
+            prompt,
+            context?.implicitReferenceSlots,
+            referenceOptions,
+            currentSlot.purpose !== "scene-video",
+          ),
+          ...referenceText(
+            currentShow,
+            currentShow.config.stylePrompt,
+            [],
+            referenceOptions,
+            currentSlot.purpose !== "scene-video",
+          ),
+        ].filter((value): value is string => Boolean(value)))),
+        references: imageReferences,
+        mediaReferences,
+        seedanceChannel: seedanceChannelForShow(currentShow),
+        optionCount,
+        totalOptionCount: optionCount,
+        canvas: {
+          width: currentShow.config.canvas.width,
+          height: currentShow.config.canvas.height,
+        },
+        durationSeconds: context?.durationSeconds,
+        allowMusic: currentSlot.purpose === "scene-video"
+          ? context?.allowMusic === true
+          : undefined,
+        nativeDialogue,
+        voiceId: voiceCandidate?.provider?.voiceId,
+        speechText: context?.dialogue?.spokenText,
+        direction: context?.dialogue?.direction,
+        languageCode: currentShow.config.language?.code ?? "en",
+        voicePreviewText: currentShow.config.language?.voicePreviewText ?? "",
+        explorationKey,
+      },
+    };
+  } catch (error) {
+    if (stagedReferenceIds.length) {
+      await releaseProviderMedia(stagedReferenceIds).catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
 export function useGenerationActions(showId: string) {
   const { document, mutate, systemMutate } = useWorkspace();
 
@@ -1019,7 +995,6 @@ export function useGenerationActions(showId: string) {
         ...(currentSlot.purpose === "scene-video"
           ? {
               allowMusic: context?.allowMusic === true,
-              audioMode: context?.audioMode ?? "exact",
             }
           : {}),
         ...(currentSlot.purpose === "dialogue-audio" && context?.dialogue
@@ -1065,109 +1040,16 @@ export function useGenerationActions(showId: string) {
 
       const stagedReferenceIds: string[] = [];
       try {
-        const voiceCandidate = context?.dialogue?.character
-          ? selectedCandidate(context.dialogue.character.voice)
-          : undefined;
-        const imageReferences = await resolveImageReferences(
+        const prepared = await prepareProviderGenerationRequest(
           currentShow,
           currentSlot,
           prompt,
           referenceOptions,
-        );
-        const mediaReferences: ProviderMediaReference[] = [];
-        const seedanceSources = await resolveSeedanceReferenceSources(
-          currentShow,
-          currentSlot,
-          prompt,
-          referenceOptions,
-        );
-        for (const source of seedanceSources) {
-          const staged = await stageProviderMedia(source.blob, source.mediaKind);
-          stagedReferenceIds.push(staged.stagingId);
-          mediaReferences.push({
-            stagingId: staged.stagingId,
-            name: source.name,
-            mediaKind: source.mediaKind,
-            role: source.role,
-            description: source.description,
-            preserveExactAudio: source.preserveExactAudio,
-            cueStartSeconds: source.cueStartSeconds,
-          });
-        }
-        const nativeDialogue = currentSlot.purpose === "scene-video" &&
-            context?.audioMode === "native"
-          ? (await nativeDialogueCuesWithMeasuredDurations(
-              currentShow,
-              currentSlot,
-              prompt,
-              referenceOptions,
-            )).map((cue) => ({
-              speaker: cue.speaker,
-              text: cue.text,
-              ...(cue.direction ? { direction: cue.direction } : {}),
-              referenceName: verbatimDialogueReferenceName(
-                cue.speaker,
-                cue.text,
-                cue.sourceSlotId,
-              ),
-              startSeconds: cue.startSeconds,
-              endSeconds: cue.endSeconds,
-            }))
-          : undefined;
-        const providerRequest = {
-          purpose: currentSlot.purpose,
-          prompt: currentSlot.purpose === "scene-video"
-            ? scenePromptWithExactDialogue(
-                currentShow,
-                prompt,
-                referenceOptions,
-                context?.audioMode !== "native",
-              )
-            : prompt.text,
-          stylePrompt: currentSlot.purpose === "scene-video"
-            ? stripAttachedReferenceTokens(currentShow.config.stylePrompt, referenceOptions)
-            : currentShow.config.stylePrompt.text,
-          referenceText: Array.from(new Set([
-            previousStoryboardBeatContext(context?.previousStoryboardBeat),
-            ...referenceText(
-              currentShow,
-              prompt,
-              context?.implicitReferenceSlots,
-              referenceOptions,
-              currentSlot.purpose !== "scene-video",
-            ),
-            ...referenceText(
-              currentShow,
-              currentShow.config.stylePrompt,
-              [],
-              referenceOptions,
-              currentSlot.purpose !== "scene-video",
-            ),
-          ].filter((value): value is string => Boolean(value)))),
-          references: imageReferences,
-          mediaReferences,
-          seedanceChannel: seedanceChannelForShow(currentShow),
           optionCount,
-          totalOptionCount: optionCount,
-          canvas: {
-            width: currentShow.config.canvas.width,
-            height: currentShow.config.canvas.height,
-          },
-          durationSeconds: context?.durationSeconds,
-          allowMusic: currentSlot.purpose === "scene-video"
-            ? context?.allowMusic === true
-            : undefined,
-          audioMode: currentSlot.purpose === "scene-video"
-            ? context?.audioMode ?? "exact"
-            : undefined,
-          nativeDialogue,
-          voiceId: voiceCandidate?.provider?.voiceId,
-          speechText: context?.dialogue?.spokenText,
-          direction: context?.dialogue?.direction,
-          languageCode: currentShow.config.language?.code ?? "en",
-          voicePreviewText: currentShow.config.language?.voicePreviewText ?? "",
-          explorationKey: batchId,
-        };
+          batchId,
+        );
+        stagedReferenceIds.push(...prepared.stagedReferenceIds);
+        const providerRequest = prepared.request;
 
         const persistOption = async (
           candidate: MediaCandidate,
@@ -1288,6 +1170,42 @@ export function useGenerationActions(showId: string) {
       }
     },
     [document.shows, mutate, showId, systemMutate],
+  );
+
+  const previewSeedanceRequest = useCallback(
+    async (
+      slotId: string,
+      prompt: PromptValue,
+      referenceOptions: ReferenceOption[] = [],
+    ): Promise<ProviderSeedanceRequestPreview> => {
+      const currentShow = document.shows.find((show) => show.id === showId);
+      const currentSlot = currentShow ? findGeneratorSlot(currentShow, slotId) : undefined;
+      if (!currentShow || !currentSlot || currentSlot.purpose !== "scene-video") {
+        throw new Error("Open a scene video before inspecting its Seedance request.");
+      }
+      const optionCount = generationOptionCount(
+        currentShow.config,
+        currentSlot.mediaKind,
+      );
+      const prepared = await prepareProviderGenerationRequest(
+        currentShow,
+        currentSlot,
+        prompt,
+        referenceOptions,
+        optionCount,
+        createId("preview"),
+      );
+      try {
+        return await requestSeedancePreview(prepared.request);
+      } finally {
+        if (prepared.stagedReferenceIds.length) {
+          await releaseProviderMedia(prepared.stagedReferenceIds).catch((error) => {
+            console.warn("Show Maker could not remove preview references:", error);
+          });
+        }
+      }
+    },
+    [document.shows, showId],
   );
 
   const select = useCallback(
@@ -1430,5 +1348,5 @@ export function useGenerationActions(showId: string) {
     [document.shows, mutate, showId],
   );
 
-  return { generate, select, upload };
+  return { generate, previewSeedanceRequest, select, upload };
 }
