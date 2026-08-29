@@ -23,6 +23,10 @@ export function composeStoryboardPrompt(
   scenePrompt: PromptValue,
   beats: StoryboardBeat[],
 ): PromptValue {
+  const referenceAttachments = [
+    ...(scenePrompt.referenceAttachments ?? []),
+    ...beats.flatMap((beat) => beat.prompt.referenceAttachments ?? []),
+  ].map((attachment) => ({ ...attachment }));
   return {
     text: [
       scenePrompt.text.trim(),
@@ -32,5 +36,6 @@ export function composeStoryboardPrompt(
       ...scenePrompt.referenceIds,
       ...beats.flatMap((beat) => beat.prompt.referenceIds),
     ])),
+    ...(referenceAttachments.length ? { referenceAttachments } : {}),
   };
 }

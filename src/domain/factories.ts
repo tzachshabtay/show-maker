@@ -166,7 +166,17 @@ export function createStoryboardBeat(
     id: createId("storyboard"),
     name: `Beat ${index}`,
     durationSeconds,
-    prompt: { text: prompt.text, referenceIds: [...prompt.referenceIds] },
+    prompt: {
+      text: prompt.text,
+      referenceIds: [...prompt.referenceIds],
+      ...(prompt.referenceAttachments?.length
+        ? {
+            referenceAttachments: prompt.referenceAttachments.map(
+              (attachment) => ({ ...attachment }),
+            ),
+          }
+        : {}),
+    },
     generator: createGeneratorSlot("storyboard-image", "image"),
     createdAt: timestamp,
     updatedAt: timestamp,

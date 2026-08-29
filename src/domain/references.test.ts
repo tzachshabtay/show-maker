@@ -1,15 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
+  createDialogueLine,
   createEntity,
   createEpisode,
   createGeneratorSlot,
   createShow,
+  createStoryboardBeat,
 } from "./factories";
-import type { Character, MediaCandidate, Scene } from "./model";
+import type {
+  AudioAsset,
+  Character,
+  DialogueLine,
+  Location,
+  MediaCandidate,
+  ObjectAsset,
+  Scene,
+} from "./model";
 import {
   getReferenceOptions,
   imageReferenceRole,
   mediaReferenceRole,
+  promptReferenceOccurrences,
   stripAttachedReferenceTokens,
 } from "./references";
 
@@ -33,7 +44,153 @@ function selectMockCandidate(character: Character) {
   character.characterSheet.selectedCandidateId = option.id;
 }
 
+function selectMockDialogueCandidate(line: DialogueLine) {
+  const option: MediaCandidate = {
+    id: "candidate-dialogue",
+    mediaKind: "audio",
+    source: "generated",
+    status: "complete",
+    label: "Option 1",
+    createdAt: new Date().toISOString(),
+    previewSeed: "dialogue",
+    blobId: "blob-dialogue",
+  };
+  line.generator.batches.push({
+    id: "batch-dialogue",
+    requestedAt: new Date().toISOString(),
+    status: "complete",
+    candidates: [option],
+  });
+  line.generator.selectedCandidateId = option.id;
+}
+
 describe("reference explorer projection", () => {
+  it("offers media without exposing ordinary asset descriptions or prompts", () => {
+    const show = createShow("Test Show");
+    const character = createEntity("characters", 1) as Character;
+    character.notes.text = "A guarded detective with a silver coat.";
+    const location = createEntity("locations", 1) as Location;
+    location.prompt.text = "A rain-soaked station.";
+    const object = createEntity("objects", 1) as ObjectAsset;
+    object.prompt.text = "An antique brass compass.";
+    const music = createEntity("music", 1) as AudioAsset;
+    music.prompt.text = "A sparse string motif.";
+    const soundEffect = createEntity("soundEffects", 1) as AudioAsset;
+    soundEffect.prompt.text = "A heavy steel door closes.";
+    const scene = createEntity("scenes", 1) as Scene;
+    scene.prompt.text = "The detective enters the station.";
+    scene.storyboard.push(
+      createStoryboardBeat(1, 4, {
+        text: "The detective pauses under the clock.",
+        referenceIds: [],
+      }),
+    );
+    show.common.characters.push(character);
+    show.common.locations.push(location);
+    show.common.objects.push(object);
+    show.common.music.push(music);
+    show.common.soundEffects.push(soundEffect);
+    show.common.scenes.push(scene);
+
+    const options = getReferenceOptions(show, { type: "common" }, "video");
+
+    expect(
+      options.filter(
+        (option) => option.mediaKind === "text" && option.selectable !== false,
+      ),
+    ).toEqual([]);
+    expect(options).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stableTargetId: character.id, selectable: false }),
+        expect.objectContaining({ stableTargetId: location.id, selectable: false }),
+        expect.objectContaining({ stableTargetId: object.id, selectable: false }),
+        expect.objectContaining({ stableTargetId: music.id, selectable: false }),
+        expect.objectContaining({ stableTargetId: soundEffect.id, selectable: false }),
+        expect.objectContaining({ stableTargetId: scene.id, selectable: false }),
+        expect.objectContaining({
+          stableTargetId: scene.storyboard[0]?.id,
+          selectable: false,
+        }),
+      ]),
+    );
+    expect(options).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ stableTargetId: character.characterSheet.id }),
+        expect.objectContaining({ stableTargetId: location.generator.id }),
+        expect.objectContaining({ stableTargetId: object.generator.id }),
+        expect.objectContaining({ stableTargetId: music.generator.id }),
+        expect.objectContaining({ stableTargetId: soundEffect.generator.id }),
+        expect.objectContaining({ stableTargetId: scene.generator.id }),
+        expect.objectContaining({ stableTargetId: scene.storyboard[0]?.generator.id }),
+      ]),
+    );
+  });
+
+  it("uses the spoken sentence as the only selectable dialog reference label", () => {
+    const show = createShow("Test Show");
+    const scene = createEntity("scenes", 1) as Scene;
+    const dialogue = createDialogueLine(1);
+    dialogue.spokenText.text = "  We leave at dawn.\nDo not be late.  ";
+    selectMockDialogueCandidate(dialogue);
+    scene.dialogueLines.push(dialogue);
+    show.common.scenes.push(scene);
+
+    const options = getReferenceOptions(show, { type: "common" }, "video");
+    const dialogOptions = options.filter((option) => option.path.includes("Dialog lines"));
+    const selectableOptions = dialogOptions.filter((option) => option.selectable !== false);
+
+    expect(selectableOptions).toHaveLength(1);
+    expect(selectableOptions[0]).toMatchObject({
+      id: `slot:${dialogue.generator.id}`,
+      stableTargetId: dialogue.generator.id,
+      label: "We leave at dawn. Do not be late.",
+      mediaKind: "audio",
+      detail: "Selected audio",
+      available: true,
+      selectable: true,
+    });
+    expect(selectableOptions[0]?.path.at(-1)).toBe("Dialog lines");
+    expect(selectableOptions[0]?.path).not.toContain("We leave at dawn. Do not be late.");
+    expect(selectableOptions[0]?.path).not.toContain("Line 1");
+    expect(dialogOptions).toContainEqual(
+      expect.objectContaining({
+        id: `text:${dialogue.id}`,
+        label: "We leave at dawn. Do not be late.",
+        selectable: false,
+      }),
+    );
+    expect(
+      dialogOptions.some((option) => /Line 1|take/iu.test(option.label)),
+    ).toBe(false);
+  });
+
+  it("does not offer an unavailable text reference for a blank dialog line", () => {
+    const show = createShow("Test Show");
+    const scene = createEntity("scenes", 1) as Scene;
+    const dialogue = createDialogueLine(1);
+    scene.dialogueLines.push(dialogue);
+    show.common.scenes.push(scene);
+
+    const options = getReferenceOptions(show, { type: "common" }, "video");
+
+    expect(options).toContainEqual(
+      expect.objectContaining({
+        id: `text:${dialogue.id}`,
+        label: "Untitled dialog",
+        available: false,
+        selectable: false,
+      }),
+    );
+    expect(options).toContainEqual(
+      expect.objectContaining({
+        stableTargetId: dialogue.generator.id,
+        label: "Untitled dialog",
+        selectable: false,
+      }),
+    );
+    expect(options.some((option) => option.label.includes("Line 1"))).toBe(false);
+  });
+
   it("limits Common prompts to Common content", () => {
     const show = createShow("Test Show");
     const commonCharacter = createEntity("characters", 1) as Character;
@@ -135,6 +292,114 @@ describe("reference explorer projection", () => {
     );
 
     expect(result).toBe("crosses the bridge. Keep @unattached and test@example.com.");
+  });
+
+  it("uses captured occurrence labels after a reference is renamed", () => {
+    const option = {
+      id: "slot:captain",
+      stableTargetId: "captain",
+      label: "Starship captain",
+      detail: "Selected image",
+      path: ["Common", "Characters", "Starship captain"],
+      mediaKind: "image" as const,
+      available: true,
+      scope: "common" as const,
+    };
+    const prompt = {
+      text: "@Captain crosses the bridge.",
+      referenceIds: [option.id],
+      referenceAttachments: [{ id: option.id, label: "Captain" }],
+    };
+
+    expect(promptReferenceOccurrences(prompt, [option])).toEqual([
+      expect.objectContaining({
+        token: "@Captain",
+        attachment: { id: option.id, label: "Captain" },
+        option,
+      }),
+    ]);
+    expect(stripAttachedReferenceTokens(prompt, [option])).toBe("crosses the bridge.");
+  });
+
+  it("keeps captured and legacy deleted references as removable tombstone occurrences", () => {
+    const captured = {
+      text: "Wait for @OldCaptain outside.",
+      referenceIds: ["slot:deleted"],
+      referenceAttachments: [{ id: "slot:deleted", label: "OldCaptain" }],
+    };
+    const legacy = {
+      text: "Wait for @OldCaptain outside.",
+      referenceIds: ["slot:legacy-deleted"],
+    };
+
+    expect(promptReferenceOccurrences(captured, [])).toEqual([
+      expect.objectContaining({
+        token: "@OldCaptain",
+        attachment: { id: "slot:deleted", label: "OldCaptain" },
+        option: undefined,
+      }),
+    ]);
+    expect(promptReferenceOccurrences(legacy, [])).toEqual([
+      expect.objectContaining({
+        token: "@OldCaptain",
+        attachment: { id: "slot:legacy-deleted", label: "OldCaptain" },
+        option: undefined,
+      }),
+    ]);
+    expect(stripAttachedReferenceTokens(captured, [])).toBe("Wait for outside.");
+    expect(stripAttachedReferenceTokens(legacy, [])).toBe("Wait for outside.");
+  });
+
+  it("does not collapse different IDs or repeated IDs that share one label", () => {
+    const options = ["first", "second"].map((id) => ({
+      id: `slot:${id}`,
+      stableTargetId: id,
+      label: "Dog",
+      detail: "Selected image",
+      path: ["Common", "Characters", id],
+      mediaKind: "image" as const,
+      available: true,
+      scope: "common" as const,
+    }));
+    const prompt = {
+      text: "@Dog follows @Dog beside @Dog.",
+      referenceIds: options.map((option) => option.id),
+      referenceAttachments: [
+        { id: options[0]!.id, label: "Dog" },
+        { id: options[1]!.id, label: "Dog" },
+        { id: options[0]!.id, label: "Dog" },
+      ],
+    };
+
+    expect(
+      promptReferenceOccurrences(prompt, options)
+        .map((occurrence) => occurrence.attachment.id),
+    ).toEqual([options[0]!.id, options[1]!.id, options[0]!.id]);
+    expect(stripAttachedReferenceTokens(prompt, options)).toBe("follows beside.");
+  });
+
+  it("resolves legacy dialog text and take tokens even though the picker now shares a sentence label", () => {
+    const show = createShow("Test Show");
+    const scene = createEntity("scenes", 1) as Scene;
+    const dialogue = createDialogueLine(1);
+    dialogue.spokenText.text = "We leave at dawn.";
+    selectMockDialogueCandidate(dialogue);
+    scene.dialogueLines.push(dialogue);
+    show.common.scenes.push(scene);
+    const options = getReferenceOptions(show, { type: "common" }, "video");
+    const prompt = {
+      text: "@We leave at dawn. then @Line 1 take",
+      referenceIds: [`text:${dialogue.id}`, `slot:${dialogue.generator.id}`],
+    };
+
+    expect(
+      promptReferenceOccurrences(prompt, options)
+        .map((occurrence) => [occurrence.attachment.id, occurrence.token]),
+    ).toEqual([
+      [`text:${dialogue.id}`, "@We leave at dawn."],
+      [`slot:${dialogue.generator.id}`, "@Line 1 take"],
+    ]);
+    expect(stripAttachedReferenceTokens(prompt, options)).toBe("then");
   });
 });
 

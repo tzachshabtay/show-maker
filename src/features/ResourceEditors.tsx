@@ -25,6 +25,7 @@ import { generationOptionCount } from "../domain/generationDefaults";
 import {
   getCharacterChoices,
   getReferenceOptions,
+  promptReferenceOccurrences,
   selectedCandidate,
 } from "../domain/references";
 import {
@@ -572,10 +573,20 @@ function DialogueCard({
   const characterVoice = character ? selectedCandidate(character.voice) : undefined;
   const characterVoiceReady = Boolean(characterVoice?.provider?.voiceId);
   const generationPrompt: PromptValue = useMemo(
-    () => ({
-      text: `${line.spokenText.text}\n\nDirector notes: ${line.directorNotes.text}`,
-      referenceIds: Array.from(new Set([...line.spokenText.referenceIds, ...line.directorNotes.referenceIds])),
-    }),
+    () => {
+      const referenceAttachments = [
+        ...(line.spokenText.referenceAttachments ?? []),
+        ...(line.directorNotes.referenceAttachments ?? []),
+      ].map((attachment) => ({ ...attachment }));
+      return {
+        text: `${line.spokenText.text}\n\nDirector notes: ${line.directorNotes.text}`,
+        referenceIds: Array.from(new Set([
+          ...line.spokenText.referenceIds,
+          ...line.directorNotes.referenceIds,
+        ])),
+        ...(referenceAttachments.length ? { referenceAttachments } : {}),
+      };
+    },
     [line.directorNotes, line.spokenText],
   );
 
@@ -732,10 +743,16 @@ export function SceneEditor({
     setPlanningStoryboard(true);
     setStoryboardError(undefined);
     try {
-      const references = entity.prompt.referenceIds.flatMap((referenceId) => {
-        const option = referenceOptions.find((candidate) => candidate.id === referenceId);
-        return option ? [{ id: referenceId, token: `@${option.label}` }] : [];
-      });
+      const references = promptReferenceOccurrences(entity.prompt, referenceOptions)
+        .map((occurrence) => ({
+          id: occurrence.attachment.id,
+          token: occurrence.token,
+        }))
+        .filter((reference, index, all) =>
+          all.findIndex((candidate) =>
+            candidate.id === reference.id && candidate.token === reference.token,
+          ) === index,
+        );
       const planned = await requestStoryboardPlan({
         prompt: entity.prompt.text,
         durationSeconds: entity.durationSeconds,
@@ -746,6 +763,14 @@ export function SceneEditor({
         createStoryboardBeat(index + 1, beat.durationSeconds, {
           text: beat.prompt,
           referenceIds: [...beat.referenceIds],
+          referenceAttachments: references
+            .filter((reference) =>
+              beat.referenceIds.includes(reference.id) && beat.prompt.includes(reference.token),
+            )
+            .map((reference) => ({
+              id: reference.id,
+              label: reference.token.slice(1),
+            })),
         }),
       );
       update(

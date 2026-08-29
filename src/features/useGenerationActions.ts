@@ -169,6 +169,7 @@ function selectedReferenceDescription(
         {
           text: candidate.snapshot.prompt,
           referenceIds: candidate.snapshot.referenceIds,
+          referenceAttachments: candidate.snapshot.referenceAttachments,
         },
         referenceOptions,
       ).trim()
@@ -312,6 +313,7 @@ export function referenceText(
           {
             text: candidate.snapshot.prompt,
             referenceIds: candidate.snapshot.referenceIds,
+            referenceAttachments: candidate.snapshot.referenceAttachments,
           },
           referenceOptions,
         ).trim()
@@ -348,6 +350,13 @@ export function useGenerationActions(showId: string) {
       const snapshot = {
         prompt: prompt.text,
         referenceIds: [...prompt.referenceIds],
+        ...(prompt.referenceAttachments?.length
+          ? {
+              referenceAttachments: prompt.referenceAttachments.map(
+                (attachment) => ({ ...attachment }),
+              ),
+            }
+          : {}),
         stylePrompt: currentShow.config.stylePrompt.text,
         styleReferenceIds: currentShow.config.styleReferences.map((reference) => reference.id),
         languageCode: currentShow.config.language?.code ?? "en",

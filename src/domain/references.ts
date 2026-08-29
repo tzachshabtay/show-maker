@@ -4,6 +4,7 @@ import type {
   GeneratorSlot,
   LibraryKind,
   MediaKind,
+  PromptReferenceAttachment,
   PromptValue,
   ReferenceOption,
   ResourceLibrary,
@@ -23,22 +24,160 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const REFERENCE_BOUNDARY = "(?=$|[\\s.,!?;:…)}\\]،؟])";
+
+interface ReferenceTokenOccurrence {
+  label: string;
+  token: string;
+  start: number;
+  end: number;
+}
+
+export interface PromptReferenceOccurrence extends ReferenceTokenOccurrence {
+  attachment: PromptReferenceAttachment;
+  option?: ReferenceOption;
+}
+
+function optionLabels(option: ReferenceOption) {
+  return Array.from(new Set([option.label, ...(option.legacyLabels ?? [])].filter(Boolean)));
+}
+
+function exactReferenceTokens(text: string, labels: string[]) {
+  const uniqueLabels = Array.from(new Set(labels.filter(Boolean)))
+    .sort((left, right) => right.length - left.length);
+  if (!uniqueLabels.length) return [];
+  const matcher = new RegExp(
+    `@(${uniqueLabels.map(escapeRegExp).join("|")})${REFERENCE_BOUNDARY}`,
+    "gu",
+  );
+  return [...text.matchAll(matcher)].map((match): ReferenceTokenOccurrence => ({
+    label: match[1] ?? "",
+    token: match[0],
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}
+
+function fallbackReferenceTokens(text: string, occupied: ReferenceTokenOccurrence[]) {
+  const matcher = /@([^\s@.,!?;:…)}\]،؟]+)/gu;
+  return [...text.matchAll(matcher)]
+    .map((match): ReferenceTokenOccurrence => ({
+      label: match[1] ?? "",
+      token: match[0],
+      start: match.index,
+      end: match.index + match[0].length,
+    }))
+    .filter((occurrence) => !occupied.some(
+      (claimed) => claimed.start < occurrence.end && claimed.end > occurrence.start,
+    ));
+}
+
+/**
+ * Resolves the concrete @ occurrences attached to a prompt. New values use
+ * their persisted occurrence snapshots. Older values fall back to current and
+ * legacy option labels, then pair otherwise-unclaimed @ tokens with unresolved
+ * IDs in deterministic order so deleted references remain removable.
+ */
+export function promptReferenceOccurrences(
+  prompt: PromptValue,
+  options: ReferenceOption[],
+): PromptReferenceOccurrence[] {
+  const optionById = new Map(options.map((option) => [option.id, option]));
+  const snapshots = (prompt.referenceAttachments ?? [])
+    .filter((attachment) => Boolean(attachment.id && attachment.label));
+  const legacyIds = prompt.referenceIds.filter(
+    (id) => !snapshots.some((attachment) => attachment.id === id),
+  );
+  const legacyOptions = legacyIds
+    .map((id) => optionById.get(id))
+    .filter((option): option is ReferenceOption => Boolean(option));
+  const tokens = exactReferenceTokens(prompt.text, [
+    ...snapshots.map((attachment) => attachment.label),
+    ...legacyOptions.flatMap(optionLabels),
+  ]);
+  const claimed = new Set<number>();
+  const resolved: PromptReferenceOccurrence[] = [];
+
+  const claim = (
+    attachment: PromptReferenceAttachment,
+    predicate: (token: ReferenceTokenOccurrence) => boolean,
+  ) => {
+    const tokenIndex = tokens.findIndex(
+      (token, index) => !claimed.has(index) && predicate(token),
+    );
+    const token = tokens[tokenIndex];
+    if (tokenIndex < 0 || !token) return false;
+    claimed.add(tokenIndex);
+    resolved.push({ ...token, attachment, option: optionById.get(attachment.id) });
+    return true;
+  };
+
+  for (const attachment of snapshots) {
+    claim(attachment, (token) => token.label === attachment.label);
+  }
+
+  const representedLegacyIds: string[] = [];
+  for (const id of legacyIds) {
+    const option = optionById.get(id);
+    if (!option) continue;
+    const labels = optionLabels(option);
+    if (claim({ id, label: option.label }, (token) => labels.includes(token.label))) {
+      representedLegacyIds.push(id);
+    }
+  }
+
+  // Legacy PromptValue only stored one ID even when the same reference token
+  // appeared more than once. Preserve those additional concrete occurrences.
+  for (const [tokenIndex, token] of tokens.entries()) {
+    if (claimed.has(tokenIndex)) continue;
+    const candidates = representedLegacyIds.filter((id) => {
+      const option = optionById.get(id);
+      return option ? optionLabels(option).includes(token.label) : false;
+    });
+    if (!candidates.length) continue;
+    const id = candidates.reduce((best, candidate) => {
+      const count = resolved.filter((occurrence) => occurrence.attachment.id === candidate).length;
+      const bestCount = resolved.filter((occurrence) => occurrence.attachment.id === best).length;
+      return count < bestCount ? candidate : best;
+    });
+    claimed.add(tokenIndex);
+    resolved.push({
+      ...token,
+      attachment: { id, label: token.label },
+      option: optionById.get(id),
+    });
+  }
+
+  const representedIds = new Set(resolved.map((occurrence) => occurrence.attachment.id));
+  const unresolvedIds = legacyIds.filter((id) => !representedIds.has(id));
+  const occupied = tokens.filter((_, index) => claimed.has(index));
+  const fallbacks = fallbackReferenceTokens(prompt.text, occupied);
+  for (const [index, id] of unresolvedIds.entries()) {
+    const token = fallbacks[index];
+    if (!token) break;
+    resolved.push({
+      ...token,
+      attachment: { id, label: token.label },
+      option: optionById.get(id),
+    });
+  }
+
+  return resolved.sort((left, right) => left.start - right.start);
+}
+
 export function stripAttachedReferenceTokens(
   prompt: PromptValue,
   options: ReferenceOption[],
 ) {
-  const attachedLabels = prompt.referenceIds
-    .map((id) => options.find((option) => option.id === id)?.label)
-    .filter((label): label is string => Boolean(label))
-    .sort((left, right) => right.length - left.length);
   let result = prompt.text;
-  for (const label of new Set(attachedLabels)) {
-    result = result.replace(
-      new RegExp(`@${escapeRegExp(label)}(?=$|[\\s.,!?;:…)}\\]])`, "gu"),
-      "",
-    );
+  const occurrences = promptReferenceOccurrences(prompt, options);
+  for (const occurrence of [...occurrences].sort((left, right) => right.start - left.start)) {
+    result = `${result.slice(0, occurrence.start)}${result.slice(occurrence.end)}`;
   }
-  return result.replace(/[ \t]{2,}/gu, " ").trim();
+  return result
+    .replace(/[ \t]{2,}/gu, " ")
+    .replace(/[ \t]+([.,!?;:…)}\]،؟])/gu, "$1")
+    .trim();
 }
 
 export function imageReferenceRole(
@@ -152,6 +291,8 @@ function mediaReference(
   path: string[],
   scope: "common" | "episode",
   episodeId?: string,
+  selectable = true,
+  legacyLabels?: string[],
 ): ReferenceOption {
   const selected = selectedCandidate(slot);
   return {
@@ -162,6 +303,8 @@ function mediaReference(
     path,
     mediaKind: slot.mediaKind,
     available: Boolean(selected?.blobId),
+    selectable,
+    legacyLabels,
     scope,
     episodeId,
   };
@@ -175,6 +318,7 @@ function textReference(
   scope: "common" | "episode",
   available: boolean,
   episodeId?: string,
+  selectable = true,
 ): ReferenceOption {
   return {
     id: `text:${id}`,
@@ -184,6 +328,7 @@ function textReference(
     path,
     mediaKind: "text",
     available,
+    selectable,
     scope,
     episodeId,
   };
@@ -208,6 +353,7 @@ function collectLibrary(
         scope,
         character.notes.text.trim().length > 0,
         episodeId,
+        false,
       ),
       mediaReference(character.characterSheet, `${character.name} sheet`, path, scope, episodeId),
       mediaReference(character.voice, `${character.name} voice`, path, scope, episodeId),
@@ -228,7 +374,16 @@ function collectLibrary(
   for (const location of library.locations) {
     const path = [...rootPath, kindLabels.locations, location.name];
     options.push(
-      textReference(location.id, `${location.name} description`, "Location prompt", path, scope, Boolean(location.prompt.text.trim()), episodeId),
+      textReference(
+        location.id,
+        `${location.name} description`,
+        "Location prompt",
+        path,
+        scope,
+        Boolean(location.prompt.text.trim()),
+        episodeId,
+        false,
+      ),
       mediaReference(location.generator, location.name, path, scope, episodeId),
     );
     for (const variation of location.variations) {
@@ -239,7 +394,16 @@ function collectLibrary(
   for (const object of library.objects) {
     const path = [...rootPath, kindLabels.objects, object.name];
     options.push(
-      textReference(object.id, `${object.name} description`, "Object prompt", path, scope, Boolean(object.prompt.text.trim()), episodeId),
+      textReference(
+        object.id,
+        `${object.name} description`,
+        "Object prompt",
+        path,
+        scope,
+        Boolean(object.prompt.text.trim()),
+        episodeId,
+        false,
+      ),
       mediaReference(object.generator, object.name, path, scope, episodeId),
     );
     for (const variation of object.variations) {
@@ -254,7 +418,16 @@ function collectLibrary(
     for (const audio of entries) {
       const path = [...rootPath, kindLabels[kind], audio.name];
       options.push(
-        textReference(audio.id, `${audio.name} description`, kind === "music" ? "Music prompt" : "Sound effect prompt", path, scope, Boolean(audio.prompt.text.trim()), episodeId),
+        textReference(
+          audio.id,
+          `${audio.name} description`,
+          kind === "music" ? "Music prompt" : "Sound effect prompt",
+          path,
+          scope,
+          Boolean(audio.prompt.text.trim()),
+          episodeId,
+          false,
+        ),
         mediaReference(audio.generator, audio.name, path, scope, episodeId),
       );
       for (const variation of audio.variations) {
@@ -266,7 +439,16 @@ function collectLibrary(
   for (const scene of library.scenes) {
     const path = [...rootPath, kindLabels.scenes, scene.name];
     options.push(
-      textReference(scene.id, `${scene.name} description`, "Scene prompt", path, scope, Boolean(scene.prompt.text.trim()), episodeId),
+      textReference(
+        scene.id,
+        `${scene.name} description`,
+        "Scene prompt",
+        path,
+        scope,
+        Boolean(scene.prompt.text.trim()),
+        episodeId,
+        false,
+      ),
       mediaReference(scene.generator, scene.name, path, scope, episodeId),
     );
     for (const [index, beat] of scene.storyboard.entries()) {
@@ -280,6 +462,7 @@ function collectLibrary(
           scope,
           Boolean(beat.prompt.text.trim()),
           episodeId,
+          false,
         ),
         mediaReference(
           beat.generator,
@@ -291,10 +474,29 @@ function collectLibrary(
       );
     }
     for (const line of scene.dialogueLines) {
-      const linePath = [...path, "Dialog lines", line.name];
+      const sentence = line.spokenText.text.trim().replace(/\s+/gu, " ");
+      const dialogueLabel = sentence || "Untitled dialog";
+      const linePath = [...path, "Dialog lines"];
       options.push(
-        textReference(line.id, line.spokenText.text || line.name, "Dialog text", linePath, scope, Boolean(line.spokenText.text.trim()), episodeId),
-        mediaReference(line.generator, `${line.name} take`, linePath, scope, episodeId),
+        textReference(
+          line.id,
+          dialogueLabel,
+          "Dialog text",
+          linePath,
+          scope,
+          Boolean(sentence),
+          episodeId,
+          false,
+        ),
+        mediaReference(
+          line.generator,
+          dialogueLabel,
+          linePath,
+          scope,
+          episodeId,
+          Boolean(sentence),
+          [`${line.name} take`],
+        ),
       );
     }
   }

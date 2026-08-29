@@ -31,14 +31,27 @@ export type GeneratorPurpose =
   | "scene-video"
   | "dialogue-audio";
 
+export interface PromptReferenceAttachment {
+  id: string;
+  /** Label captured when this particular @ occurrence was inserted. */
+  label: string;
+}
+
 export interface PromptValue {
   text: string;
   referenceIds: string[];
+  /**
+   * Ordered, per-occurrence label snapshots. Optional for projects created
+   * before inline reference pills were introduced.
+   */
+  referenceAttachments?: PromptReferenceAttachment[];
 }
 
 export interface GenerationSnapshot {
   prompt: string;
   referenceIds: string[];
+  /** Optional on batches created before occurrence-aware reference pills. */
+  referenceAttachments?: PromptReferenceAttachment[];
   stylePrompt: string;
   styleReferenceIds: string[];
   /** Optional on batches created before schema v2. */
@@ -310,6 +323,10 @@ export interface ReferenceOption {
   path: string[];
   mediaKind: MediaKind | "text";
   available: boolean;
+  /** False for legacy attachments that must still resolve but should not appear in the explorer. */
+  selectable?: boolean;
+  /** Previous generated labels that may still exist in persisted prompt text. */
+  legacyLabels?: string[];
   scope: "common" | "episode";
   episodeId?: string;
 }
