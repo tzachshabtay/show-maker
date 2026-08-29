@@ -11,7 +11,10 @@ import {
   hydrateGenerationMediaReferences,
   isPrivateNetworkAddress,
   NO_BACKGROUND_MUSIC_INSTRUCTION,
+  normalizeStoryboardBeatDurations,
   parseCharacterConceptResponse,
+  parseStoryboardPlanResponse,
+  planStoryboard,
   providerStatus,
   requestsMusicVocals,
   safeApiMessage,
@@ -130,6 +133,25 @@ describe("visual concept exploration", () => {
     });
   });
 
+  it("directs storyboard image batches to depict varied opening frames", () => {
+    const prompt = composeVisualPrompt(
+      {
+        purpose: "storyboard-image",
+        prompt: "The captain crosses the bridge and reaches the viewport.",
+        optionCount: 3,
+        totalOptionCount: 3,
+      },
+      1,
+    );
+
+    expect(prompt).toContain("storyboard opening frame");
+    expect(prompt).toContain("precise instant at the beginning");
+    expect(prompt).toContain("before its described action unfolds");
+    expect(prompt).toContain("genuinely different");
+    expect(prompt).toContain("camera placement");
+    expect(prompt).toContain("option 2 of 3");
+  });
+
   it("accepts a prompt-specific plan with an empty locked-facts summary", () => {
     const identityAxisCodes = [
       {
@@ -213,6 +235,201 @@ describe("visual concept exploration", () => {
         3,
       ),
     ).toThrow("person-level variance");
+  });
+});
+
+describe("storyboard planning", () => {
+  const storyboardRequest = {
+    prompt: "A dog @dog runs to the house, barks, and then runs into the jungle.",
+    durationSeconds: 10,
+    languageCode: "en" as const,
+    references: [{ id: "slot:dog-sheet", token: "@dog" }],
+  };
+
+  it("parses chronological beats and keeps exact durations that already sum correctly", () => {
+    const beats = parseStoryboardPlanResponse(
+      {
+        status: "completed",
+        output_text: JSON.stringify({
+          beats: [
+            { durationSeconds: 4, prompt: "[[SHOW_MAKER_REFERENCE_1]] runs toward the house." },
+            { durationSeconds: 3, prompt: "[[SHOW_MAKER_REFERENCE_1]] stops and barks." },
+            { durationSeconds: 3, prompt: "[[SHOW_MAKER_REFERENCE_1]] runs into the jungle." },
+          ],
+        }),
+      },
+      storyboardRequest,
+    );
+
+    expect(beats.map((beat) => beat.durationSeconds)).toEqual([4, 3, 3]);
+    expect(beats.map((beat) => beat.referenceIds)).toEqual([
+      ["slot:dog-sheet"],
+      ["slot:dog-sheet"],
+      ["slot:dog-sheet"],
+    ]);
+    expect(beats.every((beat) => beat.prompt.includes("@dog"))).toBe(true);
+    expect(beats.some((beat) => beat.prompt.includes("SHOW_MAKER_REFERENCE"))).toBe(false);
+  });
+
+  it("round-trips a spaced Hebrew @ token and normalizes imprecise model timing", () => {
+    const request = {
+      prompt: "@הכלב הראשי רץ במסדרון ואז עוצר ליד הדלת.",
+      durationSeconds: 10,
+      languageCode: "he" as const,
+      references: [{ id: "slot:hebrew-dog", token: "@הכלב הראשי" }],
+    };
+    const beats = parseStoryboardPlanResponse(
+      {
+        output: [{
+          content: [{
+            type: "output_text",
+            text: JSON.stringify({
+              beats: [
+                { durationSeconds: 2, prompt: "[[SHOW_MAKER_REFERENCE_1]] רץ במסדרון." },
+                { durationSeconds: 2, prompt: "[[SHOW_MAKER_REFERENCE_1]] מתקרב לדלת." },
+                { durationSeconds: 2, prompt: "[[SHOW_MAKER_REFERENCE_1]] עוצר ליד הדלת." },
+              ],
+            }),
+          }],
+        }],
+      },
+      request,
+    );
+
+    expect(beats.map((beat) => beat.durationSeconds)).toEqual([4, 3, 3]);
+    expect(beats.reduce((total, beat) => total + beat.durationSeconds, 0)).toBe(10);
+    expect(beats.map((beat) => beat.prompt)).toEqual([
+      "@הכלב הראשי רץ במסדרון.",
+      "@הכלב הראשי מתקרב לדלת.",
+      "@הכלב הראשי עוצר ליד הדלת.",
+    ]);
+  });
+
+  it("keeps every stable ID when two project references share one visible @ token", () => {
+    const duplicateLabelRequest = {
+      prompt: "@Bridge appears through the window.",
+      durationSeconds: 4,
+      languageCode: "en" as const,
+      references: [
+        { id: "slot:bridge-location", token: "@Bridge" },
+        { id: "text:bridge-description", token: "@Bridge" },
+      ],
+    };
+
+    expect(parseStoryboardPlanResponse(
+      {
+        status: "completed",
+        output_text: JSON.stringify({
+          beats: [{
+            durationSeconds: 4,
+            prompt: "[[SHOW_MAKER_REFERENCE_1]] appears through the window.",
+          }],
+        }),
+      },
+      duplicateLabelRequest,
+    )).toEqual([{
+      durationSeconds: 4,
+      prompt: "@Bridge appears through the window.",
+      referenceIds: ["slot:bridge-location", "text:bridge-description"],
+    }]);
+  });
+
+  it("rejects missing, changed, and invented reference placeholders", () => {
+    expect(() => parseStoryboardPlanResponse(
+      {
+        status: "completed",
+        output_text: JSON.stringify({
+          beats: [{ durationSeconds: 10, prompt: "The dog runs away." }],
+        }),
+      },
+      storyboardRequest,
+    )).toThrow("omitted a storyboard reference");
+
+    expect(() => parseStoryboardPlanResponse(
+      {
+        status: "completed",
+        output_text: JSON.stringify({
+          beats: [{
+            durationSeconds: 10,
+            prompt: "[[SHOW_MAKER_REFERENCE_1]] follows [[SHOW_MAKER_REFERENCE_99]].",
+          }],
+        }),
+      },
+      storyboardRequest,
+    )).toThrow("changed or invented");
+  });
+
+  it("rejects malformed output, unsuccessful status, and refusals with stable messages", () => {
+    expect(() => parseStoryboardPlanResponse(
+      { status: "completed", output_text: "not json" },
+      storyboardRequest,
+    )).toThrow("invalid storyboard plan");
+    expect(() => parseStoryboardPlanResponse(
+      { status: "incomplete", output_text: "{}" },
+      storyboardRequest,
+    )).toThrow("status incomplete");
+    expect(() => parseStoryboardPlanResponse(
+      { output: [{ content: [{ type: "refusal", refusal: "Cannot plan this scene." }] }] },
+      storyboardRequest,
+    )).toThrow("Storyboard planning was refused");
+  });
+
+  it("apportions corrected durations while reserving at least one second per beat", () => {
+    expect(normalizeStoryboardBeatDurations([8, 8, 8], 10)).toEqual([4, 3, 3]);
+    expect(normalizeStoryboardBeatDurations([4, 3, 3], 10)).toEqual([4, 3, 3]);
+    expect(() => normalizeStoryboardBeatDurations([1, 1, 1, 1, 1], 4)).toThrow(
+      "durations are invalid",
+    );
+  });
+
+  it("uses the configured Responses model without exposing internal reference IDs", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          status: "completed",
+          output_text: JSON.stringify({
+            beats: [{
+              durationSeconds: 10,
+              prompt: "[[SHOW_MAKER_REFERENCE_1]] runs from the house into the jungle.",
+            }],
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const beats = await planStoryboard(
+        {
+          openAiApiKey: "local-openai-key",
+          openAiImageModel: "gpt-image-2",
+          openAiConceptModel: "gpt-5.4-mini",
+          elevenLabsOutputFormat: "mp3_44100_128",
+          source: "Show Maker .env",
+        },
+        storyboardRequest,
+      );
+
+      expect(beats).toHaveLength(1);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.openai.com/v1/responses");
+      const init = fetchMock.mock.calls[0]?.[1];
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body)) as {
+        model: string;
+        store: boolean;
+        input: Array<{ content: Array<{ text: string }> }>;
+        text: { format: { strict: boolean; name: string } };
+      };
+      expect(headers.get("Authorization")).toBe("Bearer local-openai-key");
+      expect(body).toMatchObject({ model: "gpt-5.4-mini", store: false });
+      expect(body.text.format).toMatchObject({ strict: true, name: "storyboard_plan" });
+      expect(body.input[0]?.content[0]?.text).toContain("[[SHOW_MAKER_REFERENCE_1]]");
+      expect(body.input[0]?.content[0]?.text).not.toContain("slot:dog-sheet");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -479,6 +696,24 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload.prompt).toContain("preserve its requested sonic identity");
     expect(payload.prompt).toContain("preserve the relevant subject design");
     expect(payload.prompt).toContain(mediaReferences[0].description);
+  });
+
+  it("identifies storyboard images as timed opening frames", () => {
+    const instructions = composeSeedanceMediaReferenceInstructions([
+      {
+        stagingId: "storyboard_frame_123456",
+        name: "Bridge scene beat 2 frame",
+        mediaKind: "image",
+        role: "storyboard",
+        description:
+          "Opening frame for the corresponding numbered storyboard beat; follow the matching timeline entry for its timed action.",
+        mediaUrl: "https://private.example.test/beat-2.png?signed=yes",
+      },
+    ]);
+
+    expect(instructions).toContain("opening frame for the corresponding numbered storyboard beat");
+    expect(instructions).toContain("animate the timed action");
+    expect(instructions).toContain("matching timeline entry");
   });
 
   it("uses Seedance's real-person pipeline when the show opts into it", () => {

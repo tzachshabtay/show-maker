@@ -6,12 +6,14 @@ import type {
   PromptValue,
   ResourceLibrary,
   ShowProject,
+  StoryboardBeat,
 } from "./model";
 
 export interface GenerationContext {
   ownerName: string;
   durationSeconds?: number;
   allowMusic?: boolean;
+  storyboard?: StoryboardBeat[];
   implicitReferenceSlots: GeneratorSlot[];
   dialogue?: {
     spokenText: string;
@@ -97,12 +99,25 @@ export function findGenerationContext(
     }
     for (const scene of library.scenes) {
       if (scene.generator.id === slotId) {
+        const storyboard = scene.generationMode === "storyboard"
+          ? scene.storyboard
+          : [];
         return {
           ownerName: scene.name,
           durationSeconds: scene.durationSeconds,
           allowMusic: scene.allowMusic === true,
-          implicitReferenceSlots: [],
+          storyboard,
+          implicitReferenceSlots: storyboard.map((beat) => beat.generator),
         };
+      }
+      for (const [index, beat] of scene.storyboard.entries()) {
+        if (beat.generator.id === slotId) {
+          return {
+            ownerName: `${scene.name} · Storyboard beat ${index + 1}`,
+            durationSeconds: beat.durationSeconds,
+            implicitReferenceSlots: [],
+          };
+        }
       }
       for (const line of scene.dialogueLines) {
         if (line.generator.id === slotId) {
@@ -142,6 +157,8 @@ export function resolvePromptReference(
     }
     for (const scene of library.scenes) {
       if (scene.id === id) return scene.prompt;
+      const beat = scene.storyboard.find((candidate) => candidate.id === id);
+      if (beat) return beat.prompt;
       const line = scene.dialogueLines.find((candidate) => candidate.id === id);
       if (line) return line.spokenText;
     }
@@ -216,6 +233,9 @@ export function forEachGeneratorSlot(
     }
     for (const scene of library.scenes) {
       visit(scene.generator);
+      for (const beat of scene.storyboard) {
+        visit(beat.generator);
+      }
       for (const line of scene.dialogueLines) {
         visit(line.generator);
       }

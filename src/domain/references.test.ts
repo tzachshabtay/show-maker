@@ -243,4 +243,35 @@ describe("reference roles", () => {
       ),
     ).toBe("character-identity");
   });
+
+  it.each([
+    ["character-sheet", "character-identity"],
+    ["outfit-image", "character-identity"],
+    ["location-image", "continuity"],
+    ["location-variation-image", "continuity"],
+    ["object-image", "continuity"],
+    ["object-variation-image", "continuity"],
+    ["storyboard-image", "continuity"],
+  ] as const)(
+    "uses a %s reference with the right role for storyboard opening frames",
+    (purpose, expectedRole) => {
+      expect(
+        imageReferenceRole(
+          createGeneratorSlot("storyboard-image", "image"),
+          createGeneratorSlot(purpose, "image"),
+          false,
+        ),
+      ).toBe(expectedRole);
+    },
+  );
+
+  it("marks storyboard frames as storyboard references for final scene generation", () => {
+    expect(
+      mediaReferenceRole(
+        createGeneratorSlot("scene-video", "video"),
+        createGeneratorSlot("storyboard-image", "image"),
+        true,
+      ),
+    ).toBe("storyboard");
+  });
 });

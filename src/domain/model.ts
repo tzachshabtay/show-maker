@@ -27,6 +27,7 @@ export type GeneratorPurpose =
   | "music-variation-audio"
   | "sound-effect-audio"
   | "sound-effect-variation-audio"
+  | "storyboard-image"
   | "scene-video"
   | "dialogue-audio";
 
@@ -154,11 +155,21 @@ export interface DialogueLine extends BaseEntity {
   generator: GeneratorSlot;
 }
 
+export type SceneGenerationMode = "direct" | "storyboard";
+
+export interface StoryboardBeat extends BaseEntity {
+  durationSeconds: number;
+  prompt: PromptValue;
+  generator: GeneratorSlot;
+}
+
 export interface Scene extends BaseEntity {
   kind: "scene";
   prompt: PromptValue;
   durationSeconds: number;
   allowMusic: boolean;
+  generationMode: SceneGenerationMode;
+  storyboard: StoryboardBeat[];
   generator: GeneratorSlot;
   dialogueLines: DialogueLine[];
 }
@@ -264,7 +275,7 @@ export interface ShowProject extends BaseEntity {
 }
 
 export interface AppDocument {
-  schemaVersion: 3;
+  schemaVersion: 4;
   shows: ShowProject[];
 }
 

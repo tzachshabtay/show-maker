@@ -11,17 +11,27 @@ import {
   UserRound,
   Volume2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { GeneratorCard } from "../components/GeneratorCard";
 import { PromptEditor } from "../components/PromptEditor";
 import { Badge, Button, ConfirmDialog, EmptyState, Field, TextInput } from "../components/ui";
-import { createDialogueLine, createVariant, nowIso } from "../domain/factories";
+import {
+  createDialogueLine,
+  createStoryboardBeat,
+  createVariant,
+  nowIso,
+} from "../domain/factories";
 import { generationOptionCount } from "../domain/generationDefaults";
 import {
   getCharacterChoices,
   getReferenceOptions,
   selectedCandidate,
 } from "../domain/references";
+import {
+  composeStoryboardPrompt,
+  storyboardDuration,
+  storyboardTimecode,
+} from "../domain/storyboard";
 import type {
   AudioAsset,
   Character,
@@ -37,6 +47,7 @@ import type {
   ShowProject,
   Variant,
 } from "../domain/model";
+import { requestStoryboardPlan } from "../platform/providers";
 import { useGenerationActions } from "./useGenerationActions";
 
 export type EntityUpdate<T extends LibraryEntity> = (
@@ -651,16 +662,119 @@ export function SceneEditor({
 }) {
   const { generate, select, upload } = useGenerationActions(show.id);
   const referenceOptions = getReferenceOptions(show, scope, "video");
+  const imageOptionCount = generationOptionCount(show.config, "image");
   const videoOptionCount = generationOptionCount(show.config, "video");
   const soundOptionCount = generationOptionCount(show.config, "audio");
+  const [planningStoryboard, setPlanningStoryboard] = useState(false);
+  const [storyboardError, setStoryboardError] = useState<string>();
+  const [pendingInitialBeatIds, setPendingInitialBeatIds] = useState<string[]>([]);
+  const startedInitialBeatIds = useRef(new Set<string>());
+  const sceneGenerationMode = entity.generationMode === "storyboard" ? "storyboard" : "direct";
+  const storyboardPrompt = useMemo(
+    () => composeStoryboardPrompt(entity.prompt, entity.storyboard),
+    [entity.prompt, entity.storyboard],
+  );
+  const storyboardTotal = storyboardDuration(entity.storyboard);
+  const storyboardFramesSelected = entity.storyboard.filter(
+    (beat) => Boolean(selectedCandidate(beat.generator)?.blobId),
+  ).length;
+  const storyboardFramesRunning = entity.storyboard.some((beat) =>
+    beat.generator.batches.some(
+      (batch) => batch.status === "queued" || batch.status === "running",
+    )
+  );
+  const storyboardPlanUnresolvedReferences = entity.prompt.referenceIds.filter(
+    (referenceId) => !referenceOptions.find(
+      (option) => option.id === referenceId && option.available,
+    ),
+  ).length;
+  const storyboardHasEmptyPrompt = entity.storyboard.some(
+    (beat) => !beat.prompt.text.trim(),
+  );
+  const storyboardReady = entity.storyboard.length > 0 &&
+    storyboardTotal === entity.durationSeconds &&
+    !storyboardHasEmptyPrompt &&
+    storyboardFramesSelected === entity.storyboard.length;
+  const generationPrompt = sceneGenerationMode === "storyboard"
+    ? storyboardPrompt
+    : entity.prompt;
   const attachedReferenceIds = new Set([
     ...show.config.stylePrompt.referenceIds,
-    ...entity.prompt.referenceIds,
+    ...generationPrompt.referenceIds,
   ]);
   const requiresMediaStaging = show.config.styleReferences.length > 0 ||
+    (sceneGenerationMode === "storyboard" && storyboardFramesSelected > 0) ||
     referenceOptions.some(
       (option) => attachedReferenceIds.has(option.id) && option.mediaKind !== "text",
     );
+
+  useEffect(() => {
+    if (!pendingInitialBeatIds.length) return;
+    const pendingBeats = pendingInitialBeatIds
+      .map((beatId) => entity.storyboard.find((beat) => beat.id === beatId))
+      .filter((beat): beat is NonNullable<typeof beat> => Boolean(beat));
+    if (pendingBeats.length !== pendingInitialBeatIds.length) return;
+
+    const unstarted = pendingBeats.filter(
+      (beat) => !startedInitialBeatIds.current.has(beat.id),
+    );
+    unstarted.forEach((beat) => startedInitialBeatIds.current.add(beat.id));
+    setPendingInitialBeatIds([]);
+    void Promise.all(
+      unstarted.map((beat) =>
+        generate(beat.generator.id, beat.prompt, referenceOptions),
+      ),
+    );
+  }, [entity.storyboard, generate, pendingInitialBeatIds, referenceOptions]);
+
+  const planStoryboard = async () => {
+    if (planningStoryboard || !entity.prompt.text.trim()) return;
+    setPlanningStoryboard(true);
+    setStoryboardError(undefined);
+    try {
+      const references = entity.prompt.referenceIds.flatMap((referenceId) => {
+        const option = referenceOptions.find((candidate) => candidate.id === referenceId);
+        return option ? [{ id: referenceId, token: `@${option.label}` }] : [];
+      });
+      const planned = await requestStoryboardPlan({
+        prompt: entity.prompt.text,
+        durationSeconds: entity.durationSeconds,
+        languageCode: show.config.language?.code ?? "en",
+        references,
+      });
+      const beats = planned.map((beat, index) =>
+        createStoryboardBeat(index + 1, beat.durationSeconds, {
+          text: beat.prompt,
+          referenceIds: [...beat.referenceIds],
+        }),
+      );
+      update(
+        (draft) => {
+          draft.generationMode = "storyboard";
+          draft.storyboard = beats;
+          draft.updatedAt = nowIso();
+        },
+        entity.storyboard.length ? "Regenerate storyboard" : "Generate storyboard",
+      );
+      setPendingInitialBeatIds(beats.map((beat) => beat.id));
+    } catch (error) {
+      setStoryboardError(
+        error instanceof Error ? error.message : "The storyboard could not be generated.",
+      );
+    } finally {
+      setPlanningStoryboard(false);
+    }
+  };
+
+  const storyboardDisabledReason = entity.storyboard.length === 0
+    ? "Generate a storyboard first"
+    : storyboardHasEmptyPrompt
+      ? "Every storyboard beat needs a prompt"
+      : storyboardTotal !== entity.durationSeconds
+        ? `Storyboard duration must total ${entity.durationSeconds} seconds`
+        : storyboardFramesSelected !== entity.storyboard.length
+          ? "Select an opening frame for every storyboard beat"
+          : undefined;
 
   return (
     <div className="entity-editor">
@@ -726,19 +840,233 @@ export function SceneEditor({
           </label>
         </div>
       </div>
-      <GeneratorCard
-        title="Scene video"
-        description={`Generate ${videoOptionCount} ${entity.durationSeconds}-second video ${videoOptionCount === 1 ? "option" : "options"}.${Math.min(show.config.canvas.width, show.config.canvas.height) >= 1400 ? " Seedance uses its 2K tier for this QHD/4K show canvas." : ""}`}
-        provider={show.config.providers.video}
-        slot={entity.generator}
-        optionCount={videoOptionCount}
-        prompt={entity.prompt}
-        referenceOptions={referenceOptions}
-        requiresMediaStaging={requiresMediaStaging}
-        onGenerate={() => generate(entity.generator.id, entity.prompt, referenceOptions)}
-        onSelect={(candidateId) => select(entity.generator.id, candidateId)}
-        onUpload={(file) => void upload(entity.generator.id, file)}
-      />
+
+      <section className="scene-workflow-section">
+        <div className="scene-workflow-section__heading">
+          <div>
+            <h2>Generation workflow</h2>
+            <p>Generate the clip directly, or design its timed opening frames first.</p>
+          </div>
+        </div>
+        <div className="scene-workflow-picker" role="radiogroup" aria-label="Scene generation workflow">
+          {([
+            ["direct", "Direct", "Send the scene prompt straight to video generation."],
+            ["storyboard", "Storyboard first", "Plan timed beats and approve an opening frame for each one."],
+          ] as const).map(([mode, label, description]) => (
+            <button
+              type="button"
+              role="radio"
+              aria-checked={sceneGenerationMode === mode}
+              className={sceneGenerationMode === mode ? "is-active" : ""}
+              key={mode}
+              onClick={() =>
+                update(
+                  (draft) => {
+                    draft.generationMode = mode;
+                    draft.updatedAt = nowIso();
+                  },
+                  mode === "direct" ? "Use direct scene generation" : "Use storyboard scene generation",
+                )
+              }
+            >
+              <span className="scene-workflow-picker__marker" aria-hidden="true" />
+              <span>
+                <strong>{label}</strong>
+                <small>{description}</small>
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {sceneGenerationMode === "direct" ? (
+        <GeneratorCard
+          title="Scene video"
+          description={`Generate ${videoOptionCount} ${entity.durationSeconds}-second video ${videoOptionCount === 1 ? "option" : "options"}.${Math.min(show.config.canvas.width, show.config.canvas.height) >= 1400 ? " Seedance uses its 2K tier for this QHD/4K show canvas." : ""}`}
+          provider={show.config.providers.video}
+          slot={entity.generator}
+          optionCount={videoOptionCount}
+          prompt={entity.prompt}
+          referenceOptions={referenceOptions}
+          requiresMediaStaging={requiresMediaStaging}
+          onGenerate={() => generate(entity.generator.id, entity.prompt, referenceOptions)}
+          onSelect={(candidateId) => select(entity.generator.id, candidateId)}
+          onUpload={(file) => void upload(entity.generator.id, file)}
+        />
+      ) : (
+        <section className="storyboard-panel">
+          <div className="storyboard-panel__header">
+            <div>
+              <h2>Storyboard</h2>
+              <p>AI divides the scene into timed beats, then generates opening-frame options for each beat.</p>
+            </div>
+            <Button
+              variant="primary"
+              disabled={
+                planningStoryboard ||
+                storyboardFramesRunning ||
+                storyboardPlanUnresolvedReferences > 0 ||
+                !entity.prompt.text.trim()
+              }
+              title={
+                !entity.prompt.text.trim()
+                  ? "Write a scene description first"
+                  : storyboardPlanUnresolvedReferences > 0
+                    ? "Resolve every attached reference before generating the storyboard"
+                  : storyboardFramesRunning
+                    ? "Wait for the current opening-frame batches to finish"
+                    : undefined
+              }
+              onClick={() => void planStoryboard()}
+            >
+              <Sparkles
+                className={planningStoryboard || storyboardFramesRunning ? "spin" : undefined}
+                size={15}
+              />
+              {planningStoryboard
+                ? "Planning storyboard…"
+                : storyboardFramesRunning
+                  ? "Generating opening frames…"
+                : entity.storyboard.length
+                  ? "Regenerate storyboard"
+                  : "Generate storyboard"}
+            </Button>
+          </div>
+
+          {storyboardError ? (
+            <div className="storyboard-panel__error" role="alert">
+              <strong>Storyboard generation failed</strong>
+              <span>{storyboardError}</span>
+            </div>
+          ) : null}
+
+          {entity.storyboard.length ? (
+            <>
+              <div
+                className={`storyboard-duration-summary ${storyboardTotal === entity.durationSeconds ? "is-valid" : "is-invalid"}`}
+                role="status"
+              >
+                <Clock3 size={14} />
+                <span>
+                  Storyboard total: <strong>{storyboardTotal}s</strong> / {entity.durationSeconds}s scene
+                </span>
+                {storyboardTotal === entity.durationSeconds
+                  ? <small>Duration matches</small>
+                  : <small>Adjust beat durations to match the scene</small>}
+              </div>
+
+              <div className="storyboard-list">
+                {entity.storyboard.map((beat, index) => {
+                  const start = entity.storyboard
+                    .slice(0, index)
+                    .reduce((total, item) => total + item.durationSeconds, 0);
+                  const end = start + beat.durationSeconds;
+                  const selectedFrame = selectedCandidate(beat.generator);
+                  return (
+                    <article className="storyboard-beat" key={beat.id}>
+                      <div className="storyboard-beat__header">
+                        <span className="storyboard-beat__number">
+                          {String(index + 1).padStart(2, "0")}
+                        </span>
+                        <div>
+                          <strong>{beat.name}</strong>
+                          <small>{storyboardTimecode(start)}–{storyboardTimecode(end)}</small>
+                        </div>
+                        <Badge tone={selectedFrame?.blobId ? "good" : "neutral"}>
+                          {selectedFrame?.blobId ? "Frame selected" : "Select a frame"}
+                        </Badge>
+                      </div>
+                      <div className="storyboard-beat__fields">
+                        <Field label="Duration" hint="Seconds" className="duration-field">
+                          <div className="duration-input"><Clock3 size={15} /><TextInput
+                            type="number"
+                            min={1}
+                            max={30}
+                            step={1}
+                            value={beat.durationSeconds}
+                            onChange={(event) =>
+                              update(
+                                (draft) => {
+                                  const target = draft.storyboard.find((candidate) => candidate.id === beat.id);
+                                  if (!target) return;
+                                  target.durationSeconds = Math.min(
+                                    30,
+                                    Math.max(1, Math.round(Number(event.target.value))),
+                                  );
+                                  target.updatedAt = nowIso();
+                                  draft.updatedAt = target.updatedAt;
+                                },
+                                "Change storyboard beat duration",
+                                `storyboard:${beat.id}:duration`,
+                              )
+                            }
+                          /></div>
+                        </Field>
+                        <PromptEditor
+                          label="Beat prompt"
+                          value={beat.prompt}
+                          options={referenceOptions}
+                          rows={4}
+                          hint="Type @ to attach any image, audio, or video reference relevant to this beat."
+                          placeholder="Describe the action and composition at the beginning of this beat…"
+                          onChange={(value) =>
+                            update(
+                              (draft) => {
+                                const target = draft.storyboard.find((candidate) => candidate.id === beat.id);
+                                if (!target) return;
+                                target.prompt = value;
+                                target.updatedAt = nowIso();
+                                draft.updatedAt = target.updatedAt;
+                              },
+                              "Edit storyboard beat prompt",
+                              `storyboard:${beat.id}:prompt`,
+                            )
+                          }
+                        />
+                      </div>
+                      <GeneratorCard
+                        title="Opening frame"
+                        description={`Generate ${imageOptionCount} image ${imageOptionCount === 1 ? "option" : "options"} for the beginning of this beat.`}
+                        provider={show.config.providers.image}
+                        slot={beat.generator}
+                        optionCount={imageOptionCount}
+                        prompt={beat.prompt}
+                        referenceOptions={referenceOptions}
+                        onGenerate={() => generate(beat.generator.id, beat.prompt, referenceOptions)}
+                        onSelect={(candidateId) => select(beat.generator.id, candidateId)}
+                        onUpload={(file) => void upload(beat.generator.id, file)}
+                      />
+                    </article>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <div className="storyboard-panel__empty">
+              <Sparkles size={23} />
+              <strong>No storyboard yet</strong>
+              <span>Generate one from the scene description and duration. Opening-frame options will start automatically.</span>
+            </div>
+          )}
+
+          <GeneratorCard
+            title="Scene video from storyboard"
+            description={`Generate ${videoOptionCount} ${entity.durationSeconds}-second video ${videoOptionCount === 1 ? "option" : "options"} using the timed storyboard and ${storyboardFramesSelected} selected opening ${storyboardFramesSelected === 1 ? "frame" : "frames"}.`}
+            provider={show.config.providers.video}
+            slot={entity.generator}
+            optionCount={videoOptionCount}
+            prompt={storyboardPrompt}
+            referenceOptions={referenceOptions}
+            requiresMediaStaging={requiresMediaStaging}
+            disabledReason={storyboardReady ? undefined : storyboardDisabledReason}
+            generateLabel="Generate from storyboard"
+            regenerateLabel="Generate from storyboard"
+            onGenerate={() => generate(entity.generator.id, storyboardPrompt, referenceOptions)}
+            onSelect={(candidateId) => select(entity.generator.id, candidateId)}
+            onUpload={(file) => void upload(entity.generator.id, file)}
+          />
+        </section>
+      )}
 
       <section className="dialogue-section">
         <div className="nested-section__heading">

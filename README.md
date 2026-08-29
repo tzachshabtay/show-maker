@@ -12,7 +12,8 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - Reusable one-to-three-candidate generation UI with parallel jobs, selection, regeneration history, and uploads
 - Character sheets, voices, and outfit variants
 - Location, object, music, and sound-effect variants
-- Scene video, duration, ordered dialog lines, character assignment, director notes, and line readings
+- Direct or storyboard-first scene video generation, duration, ordered dialog lines, character assignment, director notes, and line readings
+- AI storyboard planning with editable timed beats, per-beat opening-frame batches, selection, regeneration, and uploads
 - Context-filtered `@` reference explorer backed by stable IDs
 - Episode timelines containing local scenes and live-linked Common scenes
 - Season/folder organization with grouped navigation, moving episodes, and a safe Unfiled fallback
@@ -25,6 +26,13 @@ Show Maker is a local-first production workspace for building AI-assisted shows 
 - Provider readiness surfaced in the landing page, Settings, and every generator card
 
 Seedance 2.5 scene generation is connected through Seedance2AI. Each Generate action creates the show's configured number of independently directed video options, polls their tasks, downloads completed clips immediately, and stores them in the app's local media library.
+
+Storyboard-first scenes use the existing OpenAI planning credential to turn the
+scene brief into whole-second beats that exactly fill the clip duration. Exact
+`@` references survive planning, each beat receives its own styled opening-frame
+image batch, and the final Seedance request includes the cumulative timed
+storyboard plus the selected frames in order. Image, audio, voice, and video
+references mentioned by individual beats remain attached to the final scene.
 
 ## Run the browser preview
 
@@ -154,5 +162,5 @@ Generated and uploaded media should remain immutable. Regeneration adds a batch;
 - Common scenes remain linked when inserted into episodes.
 - Episode content can reference Common content and its own episode, not other episodes.
 - Character voice options represent reusable voice identities; dialog options are individual readings.
-- A scene is initially one selected video clip with ordered dialog assets; detailed cue timing and audio mixing will be added with the render pipeline.
+- A scene resolves to one selected video clip with ordered dialog assets. Storyboard beats guide generation; detailed post-generation cue timing and audio mixing will be added with the render pipeline.
 - Preview concatenates selected proxies; Render uses selected full-quality media.

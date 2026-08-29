@@ -39,6 +39,8 @@ interface GeneratorCardProps {
   onUpload: (file: File) => void;
   disabledReason?: string;
   requiresMediaStaging?: boolean;
+  generateLabel?: string;
+  regenerateLabel?: string;
 }
 
 export function GeneratorCard(props: GeneratorCardProps) {
@@ -58,6 +60,8 @@ function GeneratorCardContent({
   onUpload,
   disabledReason,
   requiresMediaStaging,
+  generateLabel,
+  regenerateLabel,
 }: GeneratorCardProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { status: providerStatus, loading: providersLoading } = useProviderStatus();
@@ -130,8 +134,8 @@ function GeneratorCardContent({
             {running
               ? `Generating ${activeOptionCount}…`
               : batch
-                ? "Generate again"
-                : `Generate ${optionCount}`}
+                ? regenerateLabel ?? "Generate again"
+                : generateLabel ?? `Generate ${optionCount}`}
           </Button>
           <Button onClick={() => inputRef.current?.click()}>
             <Upload size={15} /> Upload

@@ -82,6 +82,24 @@ export interface ProviderGenerationOption {
   error?: string;
 }
 
+export interface ProviderStoryboardReference {
+  id: string;
+  token: string;
+}
+
+export interface ProviderStoryboardPlanRequest {
+  prompt: string;
+  durationSeconds: number;
+  languageCode: ShowLanguageCode;
+  references: ProviderStoryboardReference[];
+}
+
+export interface ProviderStoryboardBeat {
+  durationSeconds: number;
+  prompt: string;
+  referenceIds: string[];
+}
+
 const unavailableStatus: ProviderStatus = {
   bridge: "unavailable",
   credentialSource: "Local provider bridge unavailable",
@@ -246,6 +264,17 @@ export async function requestProviderGeneration(
     body: JSON.stringify(request),
   }, request.purpose === "scene-video" ? 35 * 60_000 : 180_000);
   return (await responseJson<{ options: ProviderGenerationOption[] }>(response)).options;
+}
+
+export async function requestStoryboardPlan(
+  request: ProviderStoryboardPlanRequest,
+): Promise<ProviderStoryboardBeat[]> {
+  const response = await fetchWithTimeout("/api/providers/storyboard/plan", {
+    method: "POST",
+    headers: providerMutationHeaders(),
+    body: JSON.stringify(request),
+  }, 90_000);
+  return (await responseJson<{ beats: ProviderStoryboardBeat[] }>(response)).beats;
 }
 
 export async function promoteDesignedVoice(request: {

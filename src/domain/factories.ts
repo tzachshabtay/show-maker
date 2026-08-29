@@ -17,6 +17,7 @@ import type {
   Scene,
   ShowLanguageCode,
   ShowProject,
+  StoryboardBeat,
   Variant,
 } from "./model";
 import { DEFAULT_GENERATION_OPTIONS } from "./generationDefaults";
@@ -155,6 +156,23 @@ export function createDialogueLine(index: number): DialogueLine {
   };
 }
 
+export function createStoryboardBeat(
+  index: number,
+  durationSeconds: number,
+  prompt: PromptValue,
+): StoryboardBeat {
+  const timestamp = nowIso();
+  return {
+    id: createId("storyboard"),
+    name: `Beat ${index}`,
+    durationSeconds,
+    prompt: { text: prompt.text, referenceIds: [...prompt.referenceIds] },
+    generator: createGeneratorSlot("storyboard-image", "image"),
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
 export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
   const timestamp = nowIso();
   const base = {
@@ -224,6 +242,8 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
     prompt: emptyPrompt(),
     durationSeconds: 8,
     allowMusic: false,
+    generationMode: "direct",
+    storyboard: [],
     generator: createGeneratorSlot("scene-video", "video"),
     dialogueLines: [],
   };
@@ -231,5 +251,5 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
 }
 
 export function createEmptyDocument(): AppDocument {
-  return { schemaVersion: 3, shows: [] };
+  return { schemaVersion: 4, shows: [] };
 }

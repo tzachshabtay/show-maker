@@ -16,7 +16,8 @@ export type GenerationMediaReferenceRole =
   | "location"
   | "object"
   | "audio"
-  | "motion";
+  | "motion"
+  | "storyboard";
 
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -45,6 +46,23 @@ export function imageReferenceRole(
   referenced: GeneratorSlot,
   implicit: boolean,
 ): GenerationReferenceRole {
+  if (target.purpose === "storyboard-image") {
+    if (
+      referenced.purpose === "character-sheet" ||
+      referenced.purpose === "outfit-image"
+    ) {
+      return "character-identity";
+    }
+    if (
+      referenced.purpose === "location-image" ||
+      referenced.purpose === "location-variation-image" ||
+      referenced.purpose === "object-image" ||
+      referenced.purpose === "object-variation-image" ||
+      referenced.purpose === "storyboard-image"
+    ) {
+      return "continuity";
+    }
+  }
   if (referenced.purpose === "character-sheet") {
     if (implicit || target.purpose === "character-sheet" || target.mediaKind === "video") {
       return "character-identity";
@@ -105,6 +123,8 @@ export function mediaReferenceRole(
       return "audio";
     case "scene-video":
       return "motion";
+    case "storyboard-image":
+      return "storyboard";
     default:
       return imageReferenceRole(target, referenced, implicit);
   }
@@ -249,6 +269,27 @@ function collectLibrary(
       textReference(scene.id, `${scene.name} description`, "Scene prompt", path, scope, Boolean(scene.prompt.text.trim()), episodeId),
       mediaReference(scene.generator, scene.name, path, scope, episodeId),
     );
+    for (const [index, beat] of scene.storyboard.entries()) {
+      const beatPath = [...path, "Storyboard", `Beat ${index + 1}`];
+      options.push(
+        textReference(
+          beat.id,
+          `${scene.name} beat ${index + 1}`,
+          "Storyboard beat prompt",
+          beatPath,
+          scope,
+          Boolean(beat.prompt.text.trim()),
+          episodeId,
+        ),
+        mediaReference(
+          beat.generator,
+          `${scene.name} beat ${index + 1} frame`,
+          beatPath,
+          scope,
+          episodeId,
+        ),
+      );
+    }
     for (const line of scene.dialogueLines) {
       const linePath = [...path, "Dialog lines", line.name];
       options.push(

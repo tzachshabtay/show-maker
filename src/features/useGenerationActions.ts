@@ -178,6 +178,18 @@ function selectedReferenceDescription(
     .join(" ") || undefined;
 }
 
+export function seedanceReferenceDescription(
+  referencedSlot: GeneratorSlot,
+  candidate: MediaCandidate,
+  implicit: boolean,
+  referenceOptions: ReferenceOption[],
+) {
+  if (referencedSlot.purpose === "storyboard-image" && implicit) {
+    return "Opening frame for the corresponding numbered storyboard beat; follow the matching timeline entry for its timed action.";
+  }
+  return selectedReferenceDescription(candidate, referenceOptions);
+}
+
 async function resolveSeedanceReferenceSources(
   show: ShowProject,
   slot: GeneratorSlot,
@@ -216,7 +228,12 @@ async function resolveSeedanceReferenceSources(
       name,
       mediaKind,
       role: mediaReferenceRole(slot, referencedSlot, implicit),
-      description: selectedReferenceDescription(candidate, referenceOptions),
+      description: seedanceReferenceDescription(
+        referencedSlot,
+        candidate,
+        implicit,
+        referenceOptions,
+      ),
     });
     usedBlobIds.add(candidate.blobId);
   };
@@ -256,7 +273,7 @@ async function resolveSeedanceReferenceSources(
   return references;
 }
 
-function referenceText(
+export function referenceText(
   show: ShowProject,
   prompt: PromptValue,
   implicitSlots: GeneratorSlot[] = [],
@@ -267,6 +284,11 @@ function referenceText(
     .map((id) => resolvePromptReference(show, id))
     .map((value) => value && stripAttachedReferenceTokens(value, referenceOptions).trim())
     .filter((value): value is string => Boolean(value));
+  const implicitStoryboardSlotIds = new Set(
+    implicitSlots
+      .filter((slot) => slot.purpose === "storyboard-image")
+      .map((slot) => slot.id),
+  );
   const referencedSlots = [
     ...implicitSlots,
     ...prompt.referenceIds
@@ -275,6 +297,10 @@ function referenceText(
       .filter((slot): slot is GeneratorSlot => Boolean(slot)),
   ];
   for (const slot of referencedSlots) {
+    // The final scene prompt already includes every beat's timed text. Repeating
+    // it as generic continuity prose makes the timing less clear and can push
+    // otherwise valid storyboards over Seedance's prompt limit.
+    if (implicitStoryboardSlotIds.has(slot.id)) continue;
     const candidate = selectedCandidate(slot);
     if (candidate?.provider?.conceptBrief) {
       values.push(

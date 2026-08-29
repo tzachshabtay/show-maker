@@ -109,7 +109,7 @@ function recoverInterruptedHistory(history: WorkspaceHistory): WorkspaceHistory 
 export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHistory {
   const migrateDocument = (document: AppDocument) =>
     produce(document, (draft) => {
-      draft.schemaVersion = 3;
+      draft.schemaVersion = 4;
       for (const show of draft.shows) {
         const language = show.config.language;
         const code = language?.code === "he" ? "he" : "en";
@@ -134,6 +134,10 @@ export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHis
           }
           for (const scene of library.scenes) {
             scene.allowMusic = scene.allowMusic === true;
+            scene.generationMode = scene.generationMode === "storyboard"
+              ? "storyboard"
+              : "direct";
+            if (!Array.isArray(scene.storyboard)) scene.storyboard = [];
           }
         }
       }
@@ -164,7 +168,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       .then((stored) => {
         if (cancelled) return;
         const storedVersion = Number(stored?.present?.schemaVersion);
-        if (stored && (storedVersion === 1 || storedVersion === 2 || storedVersion === 3)) {
+        if (
+          stored &&
+          (storedVersion === 1 || storedVersion === 2 || storedVersion === 3 || storedVersion === 4)
+        ) {
           setHistory(migrateWorkspaceHistory(stored));
         }
         setHydrated(true);

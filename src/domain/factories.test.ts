@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { createEntity, createEpisode, createEpisodeFolder, createShow, createVariant } from "./factories";
+import {
+  createEntity,
+  createEpisode,
+  createEpisodeFolder,
+  createShow,
+  createStoryboardBeat,
+  createVariant,
+} from "./factories";
 
 describe("domain factories", () => {
   it("creates a show with production-safe defaults", () => {
@@ -41,11 +48,32 @@ describe("domain factories", () => {
     expect(character.notes).toEqual({ text: "", referenceIds: [] });
   });
 
-  it("creates scenes with music disabled by default", () => {
+  it("creates scenes in direct mode with music disabled by default", () => {
     const scene = createEntity("scenes", 1);
     expect(scene.kind).toBe("scene");
     if (scene.kind !== "scene") throw new Error("Expected a scene");
     expect(scene.allowMusic).toBe(false);
+    expect(scene.generationMode).toBe("direct");
+    expect(scene.storyboard).toEqual([]);
+  });
+
+  it("creates storyboard beats with independent image slots", () => {
+    const beat = createStoryboardBeat(2, 3, {
+      text: "The dog waits beside @House",
+      referenceIds: ["slot:house"],
+    });
+
+    expect(beat.name).toBe("Beat 2");
+    expect(beat.durationSeconds).toBe(3);
+    expect(beat.prompt).toEqual({
+      text: "The dog waits beside @House",
+      referenceIds: ["slot:house"],
+    });
+    expect(beat.generator).toMatchObject({
+      purpose: "storyboard-image",
+      mediaKind: "image",
+      batches: [],
+    });
   });
 
   it("keeps episode resources separate from the Common library", () => {

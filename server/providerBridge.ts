@@ -38,6 +38,11 @@ const SHOW_MAKER_ENV = path.resolve(process.cwd(), ".env");
 const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 const MAX_REFERENCE_BYTES = 12 * 1024 * 1024;
 const MAX_REFERENCES = 16;
+const MAX_STORYBOARD_BEATS = 8;
+const MAX_STORYBOARD_REFERENCES = 32;
+const MAX_STORYBOARD_PROMPT_LENGTH = 12_000;
+const MAX_STORYBOARD_BEAT_PROMPT_LENGTH = 2_000;
+const STORYBOARD_PLANNER_TIMEOUT_MS = 60_000;
 const SEEDANCE_API_BASE = "https://www.seedance2ai.io/api/v1";
 const SEEDANCE_MODEL = "seedance25";
 const SEEDANCE_POLL_INTERVAL_MS = 10_000;
@@ -68,6 +73,7 @@ type GeneratorPurpose =
   | "music-variation-audio"
   | "sound-effect-audio"
   | "sound-effect-variation-audio"
+  | "storyboard-image"
   | "scene-video"
   | "dialogue-audio";
 
@@ -112,6 +118,24 @@ export interface GenerationRequest {
   seedanceChannel?: "standard" | "real";
   voicePreviewText?: string;
   explorationKey?: string;
+}
+
+export interface StoryboardPlanReference {
+  id: string;
+  token: string;
+}
+
+export interface StoryboardPlanRequest {
+  prompt: string;
+  durationSeconds: number;
+  languageCode: "en" | "he";
+  references: StoryboardPlanReference[];
+}
+
+export interface StoryboardPlanBeat {
+  durationSeconds: number;
+  prompt: string;
+  referenceIds: string[];
 }
 
 interface PromoteVoiceRequest {
@@ -855,6 +879,9 @@ function referenceRoleInstruction(reference: GenerationMediaReference) {
   if (role.includes("style")) {
     return "Treat it as a style reference: match its visual language while preserving the scene brief's content.";
   }
+  if (role.includes("storyboard")) {
+    return "Treat it as the opening frame for the corresponding numbered storyboard beat: match its composition, subjects, setting, and continuity at that beat's start, then animate the timed action in the matching timeline entry.";
+  }
   if (role.includes("sound") || role.includes("audio") || role.includes("music")) {
     return "Treat it as an audio reference: preserve its requested sonic identity, rhythm, texture, or performance cues.";
   }
@@ -1033,6 +1060,8 @@ const visualDirections: Partial<Record<GeneratorPurpose, string>> = {
     "Create a clear production reference image of the described story object, showing its materials, form, scale, and distinctive details.",
   "object-variation-image":
     "Create the requested variation of the referenced object while preserving its recognizable identity and proportions.",
+  "storyboard-image":
+    "Create one cinematic storyboard opening frame for this timeline beat. Depict the precise instant at the beginning of the beat—before its described action unfolds—with production-ready composition, clear geography, and exact continuity for every referenced character, outfit, location, and object.",
 };
 
 const visualExplorationBriefs = [
@@ -1133,6 +1162,8 @@ const purposeVariationFocus: Partial<Record<GeneratorPurpose, string>> = {
     "Vary silhouette, proportions, construction logic, material hierarchy, era cues, and signature details while retaining the described function.",
   "object-variation-image":
     "Preserve the referenced object's recognizable identity, but make the requested variation distinctly different in treatment, condition, configuration, or presentation.",
+  "storyboard-image":
+    "Keep all supplied identities and continuity exact, while making each option a genuinely different, brief-faithful opening-frame composition through camera placement, lens feel, blocking, depth, and lighting choices the beat leaves unspecified.",
 };
 
 function referenceRoleContract(request: GenerationRequest) {
@@ -1562,6 +1593,426 @@ async function planCharacterConcepts(
   await assertUpstream(response, "OpenAI concept planner");
   const body = (await response.json()) as CharacterConceptResponse;
   return parseCharacterConceptResponse(body, request.prompt, optionCount);
+}
+
+const storyboardPlannerInstructions = `You are the storyboard editor for an AI television production tool.
+
+Break the supplied scene into a concise chronological sequence of visual action beats. Use only as many beats as the scene needs—normally two to five and never more than the requested maximum. Each beat prompt must stand on its own: describe the visible opening staging for that interval and the action that unfolds during it, so the same prompt can guide both an opening-frame image and the matching video interval. Preserve the scene's meaning, chronology, characters, locations, camera intent, and sound cues. Do not invent new plot events.
+
+Write every beat prompt in the same language as the supplied scene. Durations are positive whole seconds and must add up exactly to the supplied total duration.
+
+The scene may contain immutable reference placeholders such as [[SHOW_MAKER_REFERENCE_1]]. Copy every placeholder character-for-character whenever that referenced subject or media applies. Every supplied placeholder must appear in at least one beat; repeat it in later beats when continuity requires it. Never translate, rename, reformat, or partially reproduce a placeholder.
+
+Return only the requested structured data. Do not include timestamps, numbering, Markdown, commentary, or production metadata inside a beat prompt.`;
+
+interface StoryboardReferencePlaceholder {
+  placeholder: string;
+  token: string;
+  referenceIds: string[];
+}
+
+interface PreparedStoryboardPlanRequest {
+  request: StoryboardPlanRequest;
+  maskedPrompt: string;
+  placeholders: StoryboardReferencePlaceholder[];
+}
+
+interface StoryboardPlannerResponse {
+  status?: unknown;
+  output_text?: unknown;
+  output?: Array<{
+    content?: Array<{ type?: unknown; text?: unknown; refusal?: unknown }>;
+  }>;
+}
+
+function escapeStoryboardRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function storyboardReferenceExpression(token: string) {
+  return new RegExp(
+    `${escapeStoryboardRegExp(token)}(?=$|[\\s.,!?;:…)}\\]])`,
+    "gu",
+  );
+}
+
+function prepareStoryboardPlanRequest(value: StoryboardPlanRequest): PreparedStoryboardPlanRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError("Storyboard planning needs a valid request.");
+  }
+  const prompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
+  if (prompt.length < 3) {
+    throw new HttpError("Write a scene prompt before creating a storyboard.");
+  }
+  if (prompt.length > MAX_STORYBOARD_PROMPT_LENGTH) {
+    throw new HttpError(
+      `Storyboard scene prompts must be ${MAX_STORYBOARD_PROMPT_LENGTH} characters or fewer.`,
+    );
+  }
+  if (
+    !Number.isInteger(value.durationSeconds) ||
+    value.durationSeconds < 4 ||
+    value.durationSeconds > 30
+  ) {
+    throw new HttpError("Storyboard duration must be a whole number from 4 to 30 seconds.");
+  }
+  if (value.languageCode !== "en" && value.languageCode !== "he") {
+    throw new HttpError("Storyboard language must be English or Hebrew.");
+  }
+  if (!Array.isArray(value.references)) {
+    throw new HttpError("Storyboard references must be a list.");
+  }
+  if (value.references.length > MAX_STORYBOARD_REFERENCES) {
+    throw new HttpError(
+      `A storyboard can use at most ${MAX_STORYBOARD_REFERENCES} prompt references.`,
+    );
+  }
+  if (prompt.includes("[[SHOW_MAKER_REFERENCE_")) {
+    throw new HttpError("The scene prompt contains a reserved storyboard reference marker.");
+  }
+
+  const referenceIdTokens = new Map<string, string>();
+  const referenceIdsByToken = new Map<string, string[]>();
+  for (const rawReference of value.references) {
+    if (!rawReference || typeof rawReference !== "object" || Array.isArray(rawReference)) {
+      throw new HttpError("Every storyboard reference needs an ID and @ token.");
+    }
+    const id = typeof rawReference.id === "string" ? rawReference.id.trim() : "";
+    const token = typeof rawReference.token === "string" ? rawReference.token.trim() : "";
+    if (!id || id.length > 256 || /[\u0000-\u001f\u007f]/u.test(id)) {
+      throw new HttpError("Every storyboard reference needs a valid ID.");
+    }
+    if (
+      !token.startsWith("@") ||
+      token.length < 2 ||
+      token.length > 200 ||
+      /[\u0000-\u001f\u007f]/u.test(token)
+    ) {
+      throw new HttpError("Every storyboard reference needs a valid @ token.");
+    }
+    const previousToken = referenceIdTokens.get(id);
+    if (previousToken && previousToken !== token) {
+      throw new HttpError("A storyboard reference ID cannot map to multiple @ tokens.");
+    }
+    referenceIdTokens.set(id, token);
+    const ids = referenceIdsByToken.get(token) ?? [];
+    if (!ids.includes(id)) ids.push(id);
+    referenceIdsByToken.set(token, ids);
+  }
+
+  let maskedPrompt = prompt;
+  const placeholders: StoryboardReferencePlaceholder[] = [];
+  const tokenGroups = Array.from(referenceIdsByToken.entries()).sort(
+    ([left], [right]) => right.length - left.length || left.localeCompare(right),
+  );
+  for (const [token, referenceIds] of tokenGroups) {
+    let found = false;
+    const placeholder = `[[SHOW_MAKER_REFERENCE_${placeholders.length + 1}]]`;
+    maskedPrompt = maskedPrompt.replace(storyboardReferenceExpression(token), () => {
+      found = true;
+      return placeholder;
+    });
+    if (found) placeholders.push({ placeholder, token, referenceIds });
+  }
+
+  return {
+    request: {
+      prompt,
+      durationSeconds: value.durationSeconds,
+      languageCode: value.languageCode,
+      references: value.references.map((reference) => ({
+        id: reference.id.trim(),
+        token: reference.token.trim(),
+      })),
+    },
+    maskedPrompt,
+    placeholders,
+  };
+}
+
+function storyboardResponseOutputText(body: StoryboardPlannerResponse) {
+  if (typeof body.output_text === "string" && body.output_text.trim()) {
+    return body.output_text.trim();
+  }
+  const chunks: string[] = [];
+  for (const output of Array.isArray(body.output) ? body.output : []) {
+    for (const content of Array.isArray(output?.content) ? output.content : []) {
+      if (content.type === "refusal") {
+        throw new Error(
+          typeof content.refusal === "string" && content.refusal.trim()
+            ? `Storyboard planning was refused: ${content.refusal.trim().slice(0, 240)}`
+            : "Storyboard planning was refused.",
+        );
+      }
+      if (content.type === "output_text" && typeof content.text === "string") {
+        chunks.push(content.text);
+      }
+    }
+  }
+  const text = chunks.join("\n").trim();
+  if (!text) throw new Error("OpenAI returned no storyboard plan.");
+  return text;
+}
+
+export function normalizeStoryboardBeatDurations(
+  durations: number[],
+  totalDurationSeconds: number,
+) {
+  if (
+    !Number.isInteger(totalDurationSeconds) ||
+    totalDurationSeconds < 1 ||
+    durations.length < 1 ||
+    durations.length > totalDurationSeconds ||
+    durations.some((duration) => !Number.isInteger(duration) || duration < 1)
+  ) {
+    throw new Error("Storyboard beat durations are invalid.");
+  }
+  if (durations.reduce((total, duration) => total + duration, 0) === totalDurationSeconds) {
+    return [...durations];
+  }
+
+  const distributableSeconds = totalDurationSeconds - durations.length;
+  if (distributableSeconds === 0) return durations.map(() => 1);
+  const totalWeight = durations.reduce((total, duration) => total + duration, 0);
+  const quotas = durations.map((duration) => distributableSeconds * duration / totalWeight);
+  const normalized = quotas.map((quota) => 1 + Math.floor(quota));
+  let remaining = totalDurationSeconds - normalized.reduce((total, duration) => total + duration, 0);
+  const allocationOrder = quotas
+    .map((quota, index) => ({ index, fraction: quota - Math.floor(quota) }))
+    .sort((left, right) => right.fraction - left.fraction || left.index - right.index);
+  for (let index = 0; index < remaining; index += 1) {
+    normalized[allocationOrder[index]!.index] += 1;
+  }
+  remaining = totalDurationSeconds - normalized.reduce((total, duration) => total + duration, 0);
+  if (remaining !== 0) throw new Error("Storyboard beat durations could not be normalized.");
+  return normalized;
+}
+
+export function parseStoryboardPlanResponse(
+  value: unknown,
+  request: StoryboardPlanRequest,
+): StoryboardPlanBeat[] {
+  const prepared = prepareStoryboardPlanRequest(request);
+  const body = value as StoryboardPlannerResponse;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("OpenAI returned an invalid storyboard plan.");
+  }
+  if (body.status !== undefined && body.status !== "completed") {
+    throw new Error(`Storyboard planning ended with status ${String(body.status)}.`);
+  }
+  let parsed: { beats?: unknown };
+  try {
+    const parsedValue = JSON.parse(storyboardResponseOutputText(body)) as unknown;
+    if (!parsedValue || typeof parsedValue !== "object" || Array.isArray(parsedValue)) {
+      throw new SyntaxError("Storyboard plan is not an object.");
+    }
+    parsed = parsedValue as { beats?: unknown };
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new Error("OpenAI returned an invalid storyboard plan.");
+    }
+    throw error;
+  }
+  const maximumBeatCount = Math.min(
+    MAX_STORYBOARD_BEATS,
+    prepared.request.durationSeconds,
+  );
+  if (
+    !Array.isArray(parsed.beats) ||
+    parsed.beats.length < 1 ||
+    parsed.beats.length > maximumBeatCount
+  ) {
+    throw new Error(`OpenAI returned an invalid number of storyboard beats.`);
+  }
+
+  const knownPlaceholders = new Set(
+    prepared.placeholders.map((reference) => reference.placeholder),
+  );
+  const usedPlaceholders = new Set<string>();
+  const parsedBeats = parsed.beats.map((rawBeat): StoryboardPlanBeat => {
+    if (!rawBeat || typeof rawBeat !== "object" || Array.isArray(rawBeat)) {
+      throw new Error("OpenAI returned an invalid storyboard beat.");
+    }
+    const source = rawBeat as { durationSeconds?: unknown; prompt?: unknown };
+    if (
+      !Number.isInteger(source.durationSeconds) ||
+      (source.durationSeconds as number) < 1 ||
+      (source.durationSeconds as number) > prepared.request.durationSeconds
+    ) {
+      throw new Error("OpenAI returned an invalid storyboard beat duration.");
+    }
+    if (typeof source.prompt !== "string") {
+      throw new Error("OpenAI returned a storyboard beat without a prompt.");
+    }
+    let prompt = source.prompt.trim();
+    if (prompt.length < 3 || prompt.length > MAX_STORYBOARD_BEAT_PROMPT_LENGTH) {
+      throw new Error("OpenAI returned an unusable storyboard beat prompt.");
+    }
+    const referenceIds: string[] = [];
+    for (const reference of prepared.placeholders) {
+      if (!prompt.includes(reference.placeholder)) continue;
+      usedPlaceholders.add(reference.placeholder);
+      for (const id of reference.referenceIds) {
+        if (!referenceIds.includes(id)) referenceIds.push(id);
+      }
+    }
+    const reservedMarkers = prompt.match(/\[\[SHOW_MAKER_REFERENCE_[^\]]*\]\]/gu) ?? [];
+    let promptWithoutKnownMarkers = prompt;
+    for (const marker of knownPlaceholders) {
+      promptWithoutKnownMarkers = promptWithoutKnownMarkers.split(marker).join("");
+    }
+    if (
+      reservedMarkers.some((marker) => !knownPlaceholders.has(marker)) ||
+      promptWithoutKnownMarkers.includes("[[SHOW_MAKER_REFERENCE_")
+    ) {
+      throw new Error("OpenAI changed or invented a storyboard reference placeholder.");
+    }
+    for (const reference of prepared.placeholders) {
+      prompt = prompt.split(reference.placeholder).join(reference.token);
+    }
+    return {
+      durationSeconds: source.durationSeconds as number,
+      prompt,
+      referenceIds,
+    };
+  });
+
+  if (
+    prepared.placeholders.some(
+      (reference) => !usedPlaceholders.has(reference.placeholder),
+    )
+  ) {
+    throw new Error("OpenAI omitted a storyboard reference from the plan.");
+  }
+
+  const normalizedDurations = normalizeStoryboardBeatDurations(
+    parsedBeats.map((beat) => beat.durationSeconds),
+    prepared.request.durationSeconds,
+  );
+  return parsedBeats.map((beat, index) => ({
+    ...beat,
+    durationSeconds: normalizedDurations[index]!,
+  }));
+}
+
+export async function planStoryboard(
+  environment: ProviderEnvironment,
+  request: StoryboardPlanRequest,
+  signal?: AbortSignal,
+): Promise<StoryboardPlanBeat[]> {
+  const prepared = prepareStoryboardPlanRequest(request);
+  if (!environment.openAiApiKey) {
+    throw new HttpError("OpenAI key was not found in Show Maker's local .env file.", 503);
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const abortFromCaller = () => controller.abort(signal?.reason);
+  if (signal?.aborted) abortFromCaller();
+  else signal?.addEventListener("abort", abortFromCaller, { once: true });
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  }, STORYBOARD_PLANNER_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${environment.openAiApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: environment.openAiConceptModel,
+        store: false,
+        reasoning: { effort: "none" },
+        max_output_tokens: 3000,
+        instructions: storyboardPlannerInstructions,
+        input: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "input_text",
+                text: [
+                  `TOTAL DURATION: ${prepared.request.durationSeconds} whole seconds.`,
+                  `MAXIMUM BEATS: ${Math.min(MAX_STORYBOARD_BEATS, prepared.request.durationSeconds)}.`,
+                  `OUTPUT LANGUAGE: ${prepared.request.languageCode === "he" ? "Hebrew" : "English"}; keep the scene's original language if it differs.`,
+                  `MASKED SCENE PROMPT:\n${prepared.maskedPrompt}`,
+                  prepared.placeholders.length
+                    ? [
+                        "REFERENCE PLACEHOLDER LEGEND:",
+                        ...prepared.placeholders.map(
+                          (reference) =>
+                            `${reference.placeholder} means the project reference named “${reference.token.slice(1)}”.`,
+                        ),
+                      ].join("\n")
+                    : undefined,
+                ].filter(Boolean).join("\n\n"),
+              },
+            ],
+          },
+        ],
+        text: {
+          format: {
+            type: "json_schema",
+            name: "storyboard_plan",
+            strict: true,
+            schema: {
+              type: "object",
+              properties: {
+                beats: {
+                  type: "array",
+                  minItems: 1,
+                  maxItems: Math.min(MAX_STORYBOARD_BEATS, prepared.request.durationSeconds),
+                  items: {
+                    type: "object",
+                    properties: {
+                      durationSeconds: {
+                        type: "integer",
+                        minimum: 1,
+                        maximum: prepared.request.durationSeconds,
+                      },
+                      prompt: { type: "string" },
+                    },
+                    required: ["durationSeconds", "prompt"],
+                    additionalProperties: false,
+                  },
+                },
+              },
+              required: ["beats"],
+              additionalProperties: false,
+            },
+          },
+        },
+      }),
+    });
+  } catch (error) {
+    if (timedOut) {
+      throw new HttpError("OpenAI storyboard planning timed out. Try again.", 504);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abortFromCaller);
+  }
+
+  await assertUpstream(response, "OpenAI storyboard planner");
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new HttpError("OpenAI storyboard planner returned invalid JSON.", 502);
+  }
+  try {
+    return parseStoryboardPlanResponse(body, prepared.request);
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(
+      error instanceof Error ? error.message : "OpenAI returned an invalid storyboard plan.",
+      502,
+    );
+  }
 }
 
 function decodeReference(reference: ProviderReference) {
@@ -2604,6 +3055,27 @@ export function providerBridgePlugin(): Plugin {
                 localMediaServer,
               ),
             );
+            return;
+          }
+
+          if (pathname === "/api/providers/storyboard/plan" && request.method === "POST") {
+            assertAuthorizedMutation(request, bridgeToken);
+            const controller = new AbortController();
+            const abortOnDisconnect = () => {
+              if (!response.writableEnded) {
+                controller.abort(new DOMException("The client disconnected.", "AbortError"));
+              }
+            };
+            request.once("aborted", abortOnDisconnect);
+            response.once("close", abortOnDisconnect);
+            try {
+              const body = await readJson<StoryboardPlanRequest>(request);
+              const beats = await planStoryboard(environment, body, controller.signal);
+              if (!controller.signal.aborted) sendJson(response, 200, { beats });
+            } finally {
+              request.off("aborted", abortOnDisconnect);
+              response.off("close", abortOnDisconnect);
+            }
             return;
           }
 
