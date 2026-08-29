@@ -883,6 +883,27 @@ describe("Seedance 2.5 scene generation", () => {
           },
         });
         expect(request.promptLength).toBe(request.body.prompt.length);
+        expect(request.promptBudget).toMatchObject({
+          used: request.body.prompt.length,
+          max: 10_000,
+          baseCharacters: request.body.prompt.length,
+          referenceDescriptionCharacters: 0,
+        });
+        expect(
+          request.promptBudget.sections.reduce(
+            (total, section) => total + section.characters,
+            0,
+          ),
+        ).toBe(request.promptBudget.used);
+        expect(request.promptBudget.sections.map((section) => section.label)).toEqual([
+          "Media reference manifest",
+          "Scene and director brief",
+          "Shared show style",
+          "Continuity and project reference notes",
+          "Native audio and dialogue",
+          "Option direction and safety constraints",
+          "Section separators",
+        ]);
         expect(request.body.prompt).toContain("Authoritative timed dialogue script");
       });
       expect(fetchMock).not.toHaveBeenCalled();
@@ -1109,7 +1130,7 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload.prompt).toContain(mediaReferences[0].description);
   });
 
-  it("compacts verbose media directions without dropping any reference manifest line", () => {
+  it("fills only the optional reference-description budget without dropping manifest lines", () => {
     const mediaReferences = Array.from({ length: 10 }, (_, index) => {
       const marker = `Reference detail marker ${index + 1}.`;
       return {
@@ -1122,12 +1143,31 @@ describe("Seedance 2.5 scene generation", () => {
       };
     });
 
-    const prompt = composeSeedancePrompt(
-      { ...sceneRequest, mediaReferences },
-      0,
-    );
+    const request = buildSeedanceRequestPreview({
+      ...sceneRequest,
+      optionCount: 1,
+      mediaReferences,
+    }).requests[0];
+    if (!request) throw new Error("Expected one Seedance preview request");
+    const { prompt } = request.body;
 
-    expect(prompt.length).toBeLessThanOrEqual(10_000);
+    expect(prompt.length).toBe(10_000);
+    expect(request.promptBudget.used).toBe(10_000);
+    expect(request.promptBudget.max).toBe(10_000);
+    expect(request.promptBudget.baseCharacters).toBeLessThan(10_000);
+    expect(request.promptBudget.referenceDescriptionCharacters).toBe(
+      10_000 - request.promptBudget.baseCharacters,
+    );
+    expect(
+      request.promptBudget.baseCharacters +
+        request.promptBudget.referenceDescriptionCharacters,
+    ).toBe(request.promptBudget.used);
+    expect(
+      request.promptBudget.sections.reduce(
+        (total, section) => total + section.characters,
+        0,
+      ),
+    ).toBe(request.promptBudget.used);
     mediaReferences.forEach((reference, index) => {
       expect(prompt).toContain(
         `Image ${index + 1} (media_urls item ${index + 1}, “${reference.name}”): Treat it as a location reference`,

@@ -1364,82 +1364,170 @@ function composeNativeAudioPlan(
   ].join("\n");
 }
 
-export function composeSeedancePrompt(
+type SeedancePromptProfile = "full" | "compact";
+
+type SeedancePromptSectionId =
+  | "media-manifest"
+  | "scene-director"
+  | "style"
+  | "continuity-references"
+  | "native-audio-dialogue"
+  | "option-safety";
+
+interface SeedancePromptSection {
+  id: SeedancePromptSectionId;
+  label: string;
+  text: string;
+}
+
+interface SeedancePromptComposition {
+  prompt: string;
+  profile: SeedancePromptProfile;
+  baseCharacters: number;
+  referenceDescriptionCharacters: number;
+  sections: SeedancePromptSection[];
+  separatorCharacters: number;
+}
+
+function seedancePromptSection(
+  id: SeedancePromptSectionId,
+  label: string,
+  parts: Array<string | undefined>,
+): SeedancePromptSection {
+  return {
+    id,
+    label,
+    text: parts.filter((part): part is string => Boolean(part)).join("\n\n"),
+  };
+}
+
+function composeSeedancePromptDetails(
   request: GenerationRequest,
   optionIndex: number,
-) {
+): SeedancePromptComposition {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
   const hasDialogue = normalizedNativeDialogueCues(request).length > 0;
   const language = request.languageCode === "he" ? "Hebrew (Israel)" : "English";
   const assemblePrompt = (
     mediaReferenceInstructions: string | undefined,
-    profile: "full" | "compact",
-  ) =>
-    [
-      mediaReferenceInstructions,
-      "Create one continuous, polished television scene clip.",
-      `Scene and director brief:\n${requirePrompt(request.prompt, 3)}`,
-      style ? `Shared show style:\n${style}` : undefined,
-      references?.length
-        ? `Project references and continuity notes:\n${references.join("\n\n")}`
-        : undefined,
-      composeNativeAudioPlan(request, language, profile),
-      `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
-      `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
-      "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
-      "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
-      request.allowMusic === true
-        ? undefined
-        : [
-            NO_BACKGROUND_MUSIC_INSTRUCTION,
-            hasDialogue
-              ? "The requested spoken dialogue is diegetic and must remain present, clear, and intelligible."
-              : undefined,
-          ].filter(Boolean).join(". "),
+    profile: SeedancePromptProfile,
+  ) => {
+    const sections = [
+      seedancePromptSection(
+        "media-manifest",
+        "Media reference manifest",
+        [mediaReferenceInstructions],
+      ),
+      seedancePromptSection(
+        "scene-director",
+        "Scene and director brief",
+        [
+          "Create one continuous, polished television scene clip.",
+          `Scene and director brief:\n${requirePrompt(request.prompt, 3)}`,
+        ],
+      ),
+      seedancePromptSection(
+        "style",
+        "Shared show style",
+        [style ? `Shared show style:\n${style}` : undefined],
+      ),
+      seedancePromptSection(
+        "continuity-references",
+        "Continuity and project reference notes",
+        [
+          references?.length
+            ? `Project references and continuity notes:\n${references.join("\n\n")}`
+            : undefined,
+        ],
+      ),
+      seedancePromptSection(
+        "native-audio-dialogue",
+        "Native audio and dialogue",
+        [
+          composeNativeAudioPlan(request, language, profile),
+          `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
+        ],
+      ),
+      seedancePromptSection(
+        "option-safety",
+        "Option direction and safety constraints",
+        [
+          `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
+          "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
+          "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
+          request.allowMusic === true
+            ? undefined
+            : [
+                NO_BACKGROUND_MUSIC_INSTRUCTION,
+                hasDialogue
+                  ? "The requested spoken dialogue is diegetic and must remain present, clear, and intelligible."
+                  : undefined,
+              ].filter(Boolean).join(". "),
+        ],
+      ),
     ]
-      .filter(Boolean)
-      .join("\n\n");
-  const promptForProfile = (profile: "full" | "compact") => {
-    const promptWithoutDescriptions = assemblePrompt(
+      .filter((section) => Boolean(section.text));
+    return {
+      prompt: sections.map((section) => section.text).join("\n\n"),
+      sections,
+      separatorCharacters: Math.max(0, sections.length - 1) * 2,
+    };
+  };
+  const promptForProfile = (profile: SeedancePromptProfile) => {
+    const withoutDescriptions = assemblePrompt(
       composeSeedanceMediaReferenceInstructions(request.mediaReferences, 0, profile),
       profile,
     );
-    if (promptWithoutDescriptions.length > MAX_SEEDANCE_PROMPT_LENGTH) {
+    if (withoutDescriptions.prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
       return undefined;
     }
-    return assemblePrompt(
+    const withDescriptions = assemblePrompt(
       composeSeedanceMediaReferenceInstructions(
         request.mediaReferences,
-        MAX_SEEDANCE_PROMPT_LENGTH - promptWithoutDescriptions.length,
+        MAX_SEEDANCE_PROMPT_LENGTH - withoutDescriptions.prompt.length,
         profile,
       ),
       profile,
     );
+    return {
+      ...withDescriptions,
+      profile,
+      baseCharacters: withoutDescriptions.prompt.length,
+      referenceDescriptionCharacters:
+        withDescriptions.prompt.length - withoutDescriptions.prompt.length,
+    };
   };
-  const prompt = promptForProfile("full") ?? promptForProfile("compact");
-  if (!prompt) {
+  const composition = promptForProfile("full") ?? promptForProfile("compact");
+  if (!composition) {
     throw new HttpError(
       "The scene/storyboard and authoritative dialogue cannot fit Seedance 2.5's 10,000-character limit even after compacting internal instructions. Shorten the scene or beat prompts; no Seedance task was started.",
     );
   }
-  if (prompt.includes("@")) {
+  if (composition.prompt.includes("@")) {
     throw new HttpError(
       "Seedance scene prompts cannot contain unresolved @ references. Remove or reattach the highlighted reference and try again.",
     );
   }
-  if (prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
+  if (composition.prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
     throw new HttpError(
       "The scene prompt and its references exceed Seedance 2.5's 10,000-character limit.",
     );
   }
-  return prompt;
+  return composition;
 }
 
-export function buildSeedanceVideoPayload(
+export function composeSeedancePrompt(
   request: GenerationRequest,
   optionIndex: number,
-): SeedanceVideoPayload {
+) {
+  return composeSeedancePromptDetails(request, optionIndex).prompt;
+}
+
+function buildSeedanceVideoPayloadDetails(
+  request: GenerationRequest,
+  optionIndex: number,
+) {
   const mediaReferences = validateSeedanceMediaReferences(request.mediaReferences);
   if (
     request.allowMusic !== true &&
@@ -1451,10 +1539,11 @@ export function buildSeedanceVideoPayload(
       "This scene references music while Allow music is off. Enable Allow music or remove the music reference.",
     );
   }
-  return {
+  const promptComposition = composeSeedancePromptDetails(request, optionIndex);
+  const body: SeedanceVideoPayload = {
     mode: mediaReferences.length ? "media-to-video" : "text-to-video",
     channel: seedanceReferenceChannel(request.seedanceChannel),
-    prompt: composeSeedancePrompt(request, optionIndex),
+    prompt: promptComposition.prompt,
     ...(mediaReferences.length
       ? { media_urls: mediaReferences.map((reference) => reference.mediaUrl as string) }
       : {}),
@@ -1464,6 +1553,14 @@ export function buildSeedanceVideoPayload(
     // Seedance creates picture and native audio together in one provider pass.
     generate_audio: true,
   };
+  return { body, promptComposition };
+}
+
+export function buildSeedanceVideoPayload(
+  request: GenerationRequest,
+  optionIndex: number,
+): SeedanceVideoPayload {
+  return buildSeedanceVideoPayloadDetails(request, optionIndex).body;
 }
 
 export interface SeedanceRequestPreview {
@@ -1482,6 +1579,16 @@ export interface SeedanceRequestPreview {
     method: "POST";
     headers: Record<string, string>;
     promptLength: number;
+    promptBudget: {
+      used: number;
+      max: number;
+      baseCharacters: number;
+      referenceDescriptionCharacters: number;
+      sections: Array<{
+        label: string;
+        characters: number;
+      }>;
+    };
     body: SeedanceVideoPayload;
   }>;
 }
@@ -1494,7 +1601,10 @@ export function buildSeedanceRequestPreview(
   }
   const optionCount = totalOptionCount(request);
   const requests = Array.from({ length: optionCount }, (_, optionIndex) => {
-    const body = buildSeedanceVideoPayload(request, optionIndex);
+    const { body, promptComposition } = buildSeedanceVideoPayloadDetails(
+      request,
+      optionIndex,
+    );
     return {
       option: optionIndex + 1,
       endpoint: `${SEEDANCE_API_BASE}/video/seedance25`,
@@ -1506,6 +1616,23 @@ export function buildSeedanceRequestPreview(
         "Idempotency-Key": seedanceIdempotencyKey(request, optionIndex),
       },
       promptLength: body.prompt.length,
+      promptBudget: {
+        used: promptComposition.prompt.length,
+        max: MAX_SEEDANCE_PROMPT_LENGTH,
+        baseCharacters: promptComposition.baseCharacters,
+        referenceDescriptionCharacters:
+          promptComposition.referenceDescriptionCharacters,
+        sections: [
+          ...promptComposition.sections.map((section) => ({
+            label: section.label,
+            characters: section.text.length,
+          })),
+          {
+            label: "Section separators",
+            characters: promptComposition.separatorCharacters,
+          },
+        ],
+      },
       body,
     };
   });

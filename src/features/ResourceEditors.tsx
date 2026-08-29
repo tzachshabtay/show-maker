@@ -108,6 +108,63 @@ function generatorProvider(show: ShowProject, kind: MediaKind) {
   return show.config.providers.voice;
 }
 
+const SEEDANCE_PROMPT_CHARACTER_LIMIT = 10_000;
+
+interface PromptBudgetSectionView {
+  label: string;
+  characters: number;
+}
+
+function promptBudgetSections(value: unknown): PromptBudgetSectionView[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((section, index) => {
+      if (!section || typeof section !== "object") return [];
+      const record = section as Record<string, unknown>;
+      const labelValue = record.label ?? record.title ?? record.name;
+      const characterValue = record.characters ?? record.characterCount ?? record.length;
+      if (typeof characterValue !== "number" || !Number.isFinite(characterValue)) return [];
+      return [{
+        label: typeof labelValue === "string" && labelValue.trim()
+          ? labelValue.trim()
+          : `Section ${index + 1}`,
+        characters: Math.max(0, Math.round(characterValue)),
+      }];
+    });
+  }
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value as Record<string, unknown>).flatMap(([label, characters]) =>
+    typeof characters === "number" && Number.isFinite(characters)
+      ? [{ label, characters: Math.max(0, Math.round(characters)) }]
+      : [],
+  );
+}
+
+function promptBudgetView(
+  request: ProviderSeedanceRequestPreview["requests"][number],
+  preview: ProviderSeedanceRequestPreview,
+) {
+  const rawBudget = (request as unknown as { promptBudget?: unknown }).promptBudget;
+  const budget = rawBudget && typeof rawBudget === "object"
+    ? rawBudget as Record<string, unknown>
+    : undefined;
+  const topLevelSections = (preview as unknown as { promptSections?: unknown }).promptSections;
+  const numberField = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value)
+      ? Math.max(0, Math.round(value))
+      : undefined;
+  const used = numberField(budget?.used) ?? request.promptLength;
+  const max = numberField(budget?.max) ?? SEEDANCE_PROMPT_CHARACTER_LIMIT;
+  return {
+    used,
+    max,
+    baseCharacters: numberField(budget?.baseCharacters),
+    referenceDescriptionCharacters: numberField(budget?.referenceDescriptionCharacters),
+    sections: promptBudgetSections(budget?.sections).length
+      ? promptBudgetSections(budget?.sections)
+      : promptBudgetSections(topLevelSections),
+  };
+}
+
 function SeedanceRequestPreviewModal({
   open,
   loading,
@@ -126,11 +183,15 @@ function SeedanceRequestPreviewModal({
   const [selectedOption, setSelectedOption] = useState(1);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string>();
+  const [promptCopied, setPromptCopied] = useState(false);
+  const [promptCopyError, setPromptCopyError] = useState<string>();
 
   useEffect(() => {
     setSelectedOption(preview?.requests[0]?.option ?? 1);
     setCopied(false);
     setCopyError(undefined);
+    setPromptCopied(false);
+    setPromptCopyError(undefined);
   }, [preview]);
 
   const request = preview?.requests.find((candidate) => candidate.option === selectedOption) ??
@@ -160,6 +221,35 @@ function SeedanceRequestPreviewModal({
       );
     }
   };
+  const copyPrompt = async () => {
+    if (!request?.body.prompt) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard access is unavailable in this window.");
+      }
+      await navigator.clipboard.writeText(request.body.prompt);
+      setPromptCopied(true);
+      setPromptCopyError(undefined);
+      window.setTimeout(() => setPromptCopied(false), 2_000);
+    } catch (copyFailure) {
+      setPromptCopied(false);
+      setPromptCopyError(
+        copyFailure instanceof Error ? copyFailure.message : "The prompt could not be copied.",
+      );
+    }
+  };
+  const promptBudget = request && preview ? promptBudgetView(request, preview) : undefined;
+  const promptPercent = promptBudget?.max
+    ? Math.min(100, promptBudget.used / promptBudget.max * 100)
+    : 0;
+  const promptRemaining = promptBudget
+    ? Math.max(0, promptBudget.max - promptBudget.used)
+    : 0;
+  const promptBudgetTone = promptPercent >= 100
+    ? "is-full"
+    : promptPercent >= 90
+      ? "is-near-limit"
+      : "";
 
   return (
     <Modal
@@ -242,19 +332,84 @@ function SeedanceRequestPreviewModal({
             <section className="seedance-request-preview__section">
               <div className="seedance-request-preview__section-heading">
                 <div>
-                  <h3>Exact outbound request</h3>
-                  <p>Endpoint, headers, and JSON body as prepared for Seedance. Authorization is intentionally redacted.</p>
+                  <h3>Full Seedance prompt</h3>
+                  <p>This is the complete prompt string inside <code>request.body.prompt</code>, with its original spacing and line breaks.</p>
                 </div>
-                <Button size="small" onClick={() => void copyRequest()}>
-                  {copied ? <Check size={13} /> : <Copy size={13} />}
-                  {copied ? "Copied" : "Copy JSON"}
+                <Button size="small" onClick={() => void copyPrompt()}>
+                  {promptCopied ? <Check size={13} /> : <Copy size={13} />}
+                  {promptCopied ? "Prompt copied" : "Copy prompt"}
                 </Button>
               </div>
-              {copyError ? <p className="seedance-request-preview__copy-error" role="alert">{copyError}</p> : null}
-              <pre className="seedance-request-preview__code" dir="ltr">
-                <code>{requestJson}</code>
+              {promptCopyError ? <p className="seedance-request-preview__copy-error" role="alert">{promptCopyError}</p> : null}
+              <pre className="seedance-request-preview__prompt" dir="auto">
+                {request.body.prompt}
               </pre>
+              {promptBudget ? (
+                <div className={`seedance-request-preview__budget ${promptBudgetTone}`}>
+                  <div className="seedance-request-preview__budget-heading">
+                    <span>Seedance prompt budget</span>
+                    <strong>{promptBudget.used.toLocaleString()} / {promptBudget.max.toLocaleString()} characters</strong>
+                  </div>
+                  <div
+                    className="seedance-request-preview__budget-meter"
+                    role="progressbar"
+                    aria-label="Seedance prompt character budget used"
+                    aria-valuemin={0}
+                    aria-valuemax={promptBudget.max}
+                    aria-valuenow={Math.min(promptBudget.used, promptBudget.max)}
+                  >
+                    <span style={{ width: `${promptPercent}%` }} />
+                  </div>
+                  <div className="seedance-request-preview__budget-meta">
+                    <span>{promptPercent.toFixed(1)}% used</span>
+                    <span>{promptRemaining.toLocaleString()} characters remaining</span>
+                  </div>
+                  {promptBudget.baseCharacters !== undefined &&
+                    promptBudget.referenceDescriptionCharacters !== undefined ? (
+                      <p className="seedance-request-preview__budget-equation">
+                        <strong>{promptBudget.baseCharacters.toLocaleString()}</strong> base
+                        <span>+</span>
+                        <strong>{promptBudget.referenceDescriptionCharacters.toLocaleString()}</strong> optional reference notes
+                        <span>=</span>
+                        <strong>{promptBudget.used.toLocaleString()}</strong> total
+                      </p>
+                    ) : null}
+                  {promptBudget.sections.length ? (
+                    <ul className="seedance-request-preview__budget-sections">
+                      {promptBudget.sections.map((section, index) => (
+                        <li key={`${section.label}-${index}`}>
+                          <span>{section.label}</span>
+                          <strong>{section.characters.toLocaleString()}</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
             </section>
+
+            <details className="seedance-request-preview__raw-request">
+              <summary>
+                <span>
+                  <strong>Raw HTTP request JSON</strong>
+                  <small>Endpoint, redacted headers, and complete request body</small>
+                </span>
+                <Code2 size={15} />
+              </summary>
+              <div className="seedance-request-preview__raw-request-body">
+                <div className="seedance-request-preview__raw-request-actions">
+                  <span>Authorization is intentionally redacted.</span>
+                  <Button size="small" onClick={() => void copyRequest()}>
+                    {copied ? <Check size={13} /> : <Copy size={13} />}
+                    {copied ? "JSON copied" : "Copy JSON"}
+                  </Button>
+                </div>
+                {copyError ? <p className="seedance-request-preview__copy-error" role="alert">{copyError}</p> : null}
+                <pre className="seedance-request-preview__code" dir="ltr">
+                  <code>{requestJson}</code>
+                </pre>
+              </div>
+            </details>
 
             <section className="seedance-request-preview__section">
               <div className="seedance-request-preview__section-heading">

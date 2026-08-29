@@ -97,6 +97,23 @@ export interface ProviderGenerationOption {
   error?: string;
 }
 
+export interface ProviderSeedancePromptBudgetSection {
+  /** Human-readable prompt component, such as scene brief or media manifest. */
+  label: string;
+  characters: number;
+}
+
+export interface ProviderSeedancePromptBudget {
+  used: number;
+  max: number;
+  /** Required prompt text before optional media-reference descriptions. */
+  baseCharacters?: number;
+  /** Optional reference-description text admitted within the remaining budget. */
+  referenceDescriptionCharacters?: number;
+  /** Optional while older local provider bridges return only promptLength. */
+  sections?: ProviderSeedancePromptBudgetSection[];
+}
+
 export interface ProviderSeedanceRequestPreview {
   paidTaskStarted: false;
   authorization: "redacted";
@@ -113,6 +130,8 @@ export interface ProviderSeedanceRequestPreview {
     method: "POST";
     headers: Record<string, string>;
     promptLength: number;
+    /** Diagnostic metadata only; it is not part of the outbound Seedance body. */
+    promptBudget?: ProviderSeedancePromptBudget;
     body: {
       mode: "text-to-video" | "media-to-video";
       channel: "standard" | "real";
