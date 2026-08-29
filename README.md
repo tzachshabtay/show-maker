@@ -110,12 +110,15 @@ be reached, a local blob cannot be loaded, or a reference violates the Seedance
 Seedance 2.5 reference limits are validated locally: at most 30 images, 10
 videos, and 10 audio clips; images must be at most 30 MB and 300–6000 px per
 side; videos must be H.264/H.265 at 24–60 fps, at most 200 MB, and 2–30 seconds;
-audio must be at most 15 MB and 2–30 seconds; combined reference audio/video
+audio must be at most 15 MB and 2–30 seconds; shorter audio references are
+temporarily padded with trailing silence to 2.05 seconds before staging, while
+the saved source asset remains unchanged. Combined reference audio/video
 duration must not exceed 30 seconds. Set **Seedance reference channel** to
 **Real people** in show configuration whenever an attached image or video
 contains a real person; the provider requires that channel for realistic human
-faces. Audio/video validation uses the local `ffprobe` executable and fails
-safely before upload if it is unavailable. See the provider's
+faces. Audio padding and validation use the local `ffmpeg` and `ffprobe`
+executables and fail safely before upload if either required executable is
+unavailable. See the provider's
 [public API contract](https://www.seedance2ai.io/llms-api.txt).
 
 OpenAI images use low-quality draft generation during this development pass. A base character-sheet generation makes one small billable concept-planning request followed by the configured number of billable image requests; other image generators use the same image-option default. ElevenLabs Voice Design is requested once and Show Maker retains up to the configured number of auditionable previews, so lowering the sound count does not necessarily reduce that provider call's work. A preview is only saved into the ElevenLabs voice library after the user clicks **Save & select**. Image, sound, and video defaults are independently configurable from one to three options per show; video options are separate paid jobs.

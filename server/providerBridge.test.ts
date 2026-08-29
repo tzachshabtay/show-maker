@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildSeedanceVideoPayload,
@@ -15,6 +16,7 @@ import {
   parseCharacterConceptResponse,
   parseStoryboardPlanResponse,
   planStoryboard,
+  prepareStagedMedia,
   providerStatus,
   requestsMusicVocals,
   safeApiMessage,
@@ -25,6 +27,67 @@ import {
   validateSeedanceReferenceSize,
   validateSeedanceTimedMediaProbe,
 } from "./providerBridge";
+
+const seedanceMediaToolsAvailable = ["ffmpeg", "ffprobe"].every((executable) =>
+  spawnSync(executable, ["-version"], { stdio: "ignore" }).status === 0,
+);
+
+function pcmWav(durationSeconds: number) {
+  const sampleRate = 8_000;
+  const channelCount = 1;
+  const bytesPerSample = 2;
+  const sampleCount = Math.round(sampleRate * durationSeconds);
+  const dataByteLength = sampleCount * channelCount * bytesPerSample;
+  const wav = Buffer.alloc(44 + dataByteLength);
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(36 + dataByteLength, 4);
+  wav.write("WAVE", 8, "ascii");
+  wav.write("fmt ", 12, "ascii");
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(channelCount, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * channelCount * bytesPerSample, 28);
+  wav.writeUInt16LE(channelCount * bytesPerSample, 32);
+  wav.writeUInt16LE(bytesPerSample * 8, 34);
+  wav.write("data", 36, "ascii");
+  wav.writeUInt32LE(dataByteLength, 40);
+  for (let index = 0; index < sampleCount; index += 1) {
+    const sample = Math.round(Math.sin(2 * Math.PI * 440 * index / sampleRate) * 8_000);
+    wav.writeInt16LE(sample, 44 + index * bytesPerSample);
+  }
+  return wav;
+}
+
+function shortH264Video() {
+  const result = spawnSync(
+    "ffmpeg",
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "color=c=black:s=320x320:r=24:d=1.5",
+      "-an",
+      "-c:v",
+      "libx264",
+      "-pix_fmt",
+      "yuv420p",
+      "-movflags",
+      "frag_keyframe+empty_moov",
+      "-f",
+      "mp4",
+      "pipe:1",
+    ],
+    { maxBuffer: 4 * 1024 * 1024 },
+  );
+  if (result.status !== 0) {
+    throw new Error(`Could not create short H.264 test video: ${result.stderr.toString()}`);
+  }
+  return Buffer.from(result.stdout);
+}
 
 const hebrewAudition =
   "ברוכים הבאים לסיפון. לפני שנצא לדרך, נבדוק שכל המערכות פועלות ושכל אנשי הצוות מוכנים למשימה. גם ברגעים הקשים נשמור על קור רוח, נעבוד יחד, ונמצא את הדרך הביתה בשלום.";
@@ -998,6 +1061,45 @@ describe("Seedance 2.5 scene generation", () => {
       "15 MB",
     );
   });
+
+  it.skipIf(!seedanceMediaToolsAvailable)(
+    "pads a sub-two-second WAV reference with silence before staging",
+    async () => {
+      const source = pcmWav(0.75);
+
+      const prepared = await prepareStagedMedia("audio", "audio/wav", source);
+
+      expect(prepared.mimeType).toBe("audio/wav");
+      expect(prepared.bytes).not.toBe(source);
+      expect(prepared.bytes.equals(source)).toBe(false);
+      expect(prepared.bytes.subarray(0, 4).toString("ascii")).toBe("RIFF");
+      expect(prepared.durationSeconds).toBeGreaterThanOrEqual(2);
+      expect(prepared.durationSeconds).toBeLessThanOrEqual(2.1);
+    },
+  );
+
+  it.skipIf(!seedanceMediaToolsAvailable)(
+    "leaves an already-valid WAV reference byte-for-byte unchanged",
+    async () => {
+      const source = pcmWav(2.25);
+
+      const prepared = await prepareStagedMedia("audio", "audio/wav", source);
+
+      expect(prepared.bytes).toBe(source);
+      expect(prepared.bytes.equals(source)).toBe(true);
+      expect(prepared.mimeType).toBe("audio/wav");
+      expect(prepared.durationSeconds).toBeCloseTo(2.25, 2);
+    },
+  );
+
+  it.skipIf(!seedanceMediaToolsAvailable)(
+    "continues rejecting sub-two-second video references instead of padding them",
+    async () => {
+      await expect(
+        prepareStagedMedia("video", "video/mp4", shortH264Video()),
+      ).rejects.toThrow("between 2 and 30 seconds long");
+    },
+  );
 
   it("gives the three clips distinct direction while preserving the scene", () => {
     const prompts = [0, 1, 2].map((index) => composeSeedancePrompt(sceneRequest, index));

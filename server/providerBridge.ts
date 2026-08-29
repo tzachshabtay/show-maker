@@ -54,6 +54,7 @@ const SEEDANCE_REFERENCE_LIMITS = {
   audio: { bytes: 15 * 1024 * 1024, count: 10 },
 } as const;
 const MIN_REFERENCE_DURATION_SECONDS = 2;
+const PADDED_AUDIO_DURATION_SECONDS = 2.05;
 const MAX_REFERENCE_DURATION_SECONDS = 30;
 const MAX_COMBINED_TIMED_REFERENCE_SECONDS = 30;
 export const NO_BACKGROUND_MUSIC_INSTRUCTION =
@@ -516,7 +517,7 @@ function mediaDurationSeconds(probe: FfprobeMetadata, stream: FfprobeStream) {
   return parseFiniteNumber(probe.format?.duration) ?? parseFiniteNumber(stream.duration);
 }
 
-export function validateSeedanceTimedMediaProbe(
+function timedMediaProbeDetails(
   mediaKind: "audio" | "video",
   byteLength: number,
   probe: FfprobeMetadata,
@@ -527,8 +528,25 @@ export function validateSeedanceTimedMediaProbe(
     throw new HttpError(`The uploaded ${mediaKind} does not contain a readable ${mediaKind} stream.`);
   }
   const durationSeconds = mediaDurationSeconds(probe, stream);
+  if (durationSeconds === undefined || durationSeconds <= 0) {
+    throw new HttpError(
+      `Seedance 2.5 ${mediaKind} references must be between 2 and 30 seconds long.`,
+    );
+  }
+  return { stream, durationSeconds };
+}
+
+export function validateSeedanceTimedMediaProbe(
+  mediaKind: "audio" | "video",
+  byteLength: number,
+  probe: FfprobeMetadata,
+) {
+  const { stream, durationSeconds } = timedMediaProbeDetails(
+    mediaKind,
+    byteLength,
+    probe,
+  );
   if (
-    durationSeconds === undefined ||
     durationSeconds < MIN_REFERENCE_DURATION_SECONDS ||
     durationSeconds > MAX_REFERENCE_DURATION_SECONDS
   ) {
@@ -592,7 +610,65 @@ async function probeTimedMedia(bytes: Buffer, mimeType: string) {
   }
 }
 
-async function validateStagedMedia(
+async function padShortAudioReference(
+  bytes: Buffer,
+  mimeType: string,
+) {
+  const sourceExtension = seedanceReferenceExtension(mimeType, "audio");
+  if (!sourceExtension) {
+    throw new HttpError("Seedance 2.5 audio references must use MP3 or WAV.");
+  }
+  const directory = await mkdtemp(path.join(tmpdir(), "show-maker-audio-padding-"));
+  const inputFilename = path.join(directory, `input.${sourceExtension}`);
+  const outputFilename = path.join(directory, "padded.wav");
+  try {
+    await writeFile(inputFilename, bytes);
+    try {
+      await execFileAsync(
+        "ffmpeg",
+        [
+          "-nostdin",
+          "-v",
+          "error",
+          "-y",
+          "-i",
+          inputFilename,
+          "-map",
+          "0:a:0",
+          "-vn",
+          "-af",
+          `apad=whole_dur=${PADDED_AUDIO_DURATION_SECONDS}`,
+          "-t",
+          String(PADDED_AUDIO_DURATION_SECONDS),
+          "-ar",
+          "48000",
+          "-ac",
+          "2",
+          "-c:a",
+          "pcm_s16le",
+          outputFilename,
+        ],
+        { timeout: 30_000, maxBuffer: 1024 * 1024 },
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new HttpError(
+          "ffmpeg is required to pad short Seedance audio references with silence.",
+          503,
+        );
+      }
+      throw new HttpError("The short audio reference could not be padded with silence.");
+    }
+    return {
+      bytes: await readFile(outputFilename),
+      mimeType: "audio/wav",
+    };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+export async function prepareStagedMedia(
   mediaKind: GenerationMediaKind,
   mimeType: string,
   bytes: Buffer,
@@ -606,11 +682,29 @@ async function validateStagedMedia(
       throw new HttpError("The uploaded image format could not be read.");
     }
     validateSeedanceImageDimensions(dimensions.width, dimensions.height);
-    return {};
+    return { bytes, mimeType };
   }
-  const probe = await probeTimedMedia(bytes, mimeType);
+  let preparedBytes = bytes;
+  let preparedMimeType = mimeType;
+  let probe = await probeTimedMedia(preparedBytes, preparedMimeType);
+  const initial = timedMediaProbeDetails(mediaKind, preparedBytes.byteLength, probe);
+  if (
+    mediaKind === "audio" &&
+    initial.durationSeconds < MIN_REFERENCE_DURATION_SECONDS
+  ) {
+    const padded = await padShortAudioReference(preparedBytes, preparedMimeType);
+    preparedBytes = padded.bytes;
+    preparedMimeType = padded.mimeType;
+    probe = await probeTimedMedia(preparedBytes, preparedMimeType);
+  }
   return {
-    durationSeconds: validateSeedanceTimedMediaProbe(mediaKind, bytes.byteLength, probe),
+    bytes: preparedBytes,
+    mimeType: preparedMimeType,
+    durationSeconds: validateSeedanceTimedMediaProbe(
+      mediaKind,
+      preparedBytes.byteLength,
+      probe,
+    ),
   };
 }
 
@@ -2846,9 +2940,14 @@ async function stageMediaReference(
   const mediaKind = parseGenerationMediaKind(
     request.headers["x-show-maker-media-kind"],
   );
-  const mimeType = parseMediaContentType(request, mediaKind);
-  const bytes = await readRawMedia(request, mediaKind);
-  const metadata = await validateStagedMedia(mediaKind, mimeType, bytes);
+  const sourceMimeType = parseMediaContentType(request, mediaKind);
+  const sourceBytes = await readRawMedia(request, mediaKind);
+  const prepared = await prepareStagedMedia(
+    mediaKind,
+    sourceMimeType,
+    sourceBytes,
+  );
+  const { bytes, mimeType, durationSeconds } = prepared;
   const configuration = environment.referenceStaging;
   if (!configuration) {
     const unsupported = quickTunnelSupportError();
@@ -2857,13 +2956,13 @@ async function stageMediaReference(
       bytes,
       mediaKind,
       mimeType,
-      metadata.durationSeconds,
+      durationSeconds,
     );
     return {
       stagingId: staged.stagingId,
-      ...(metadata.durationSeconds === undefined
+      ...(durationSeconds === undefined
         ? {}
-        : { durationSeconds: metadata.durationSeconds }),
+        : { durationSeconds }),
     };
   }
 
@@ -2894,14 +2993,14 @@ async function stageMediaReference(
     objectKey,
     mediaKind,
     mimeType,
-    durationSeconds: metadata.durationSeconds,
+    durationSeconds,
     runtime,
   });
   return {
     stagingId,
-    ...(metadata.durationSeconds === undefined
+    ...(durationSeconds === undefined
       ? {}
-      : { durationSeconds: metadata.durationSeconds }),
+      : { durationSeconds }),
   };
 }
 
