@@ -1142,6 +1142,71 @@ describe("Seedance 2.5 scene generation", () => {
     });
   });
 
+  it("keeps a reference-heavy native storyboard within Seedance's prompt limit", () => {
+    const imageReferences = Array.from({ length: 16 }, (_, index) => ({
+      stagingId: `staged_cast_or_beat_${index + 1}`,
+      name: `Cast, location, or storyboard reference ${index + 1}`,
+      mediaKind: "image" as const,
+      role: index < 7 ? "storyboard opening frame" : "character identity",
+      mediaUrl: `https://private.example.test/reference-${index + 1}.webp?signed=yes`,
+    }));
+    const nativeDialogue = Array.from({ length: 4 }, (_, index) => ({
+      speaker: `Speaker ${index + 1}`,
+      text: `This is the exact authoritative spoken line for speaker ${index + 1}.`,
+      direction: "Urgent, clear, and natural",
+      startSeconds: index * 3,
+      endSeconds: index * 3 + 3,
+    }));
+    const voiceReferences = nativeDialogue.map((cue, index) => ({
+      stagingId: `staged_voice_anchor_${index + 1}`,
+      name: `${cue.speaker} native voice anchor`,
+      mediaKind: "audio" as const,
+      role: "voice",
+      mediaUrl: `https://private.example.test/voice-${index + 1}.mp3?signed=yes`,
+      durationSeconds: 2.05,
+    }));
+    const sceneStart = "START OF SEVEN-BEAT STORYBOARD.";
+    const sceneEnd = "END OF SEVEN-BEAT STORYBOARD.";
+    const longScenePrompt = `${sceneStart}${"א".repeat(4_500 - sceneStart.length - sceneEnd.length)}${sceneEnd}`;
+    const prompt = composeSeedancePrompt({
+      ...sceneRequest,
+      audioMode: "native",
+      durationSeconds: 15,
+      prompt: longScenePrompt,
+      nativeDialogue,
+      mediaReferences: [...imageReferences, ...voiceReferences],
+    }, 0);
+
+    expect(prompt.length).toBeLessThanOrEqual(10_000);
+    expect(prompt).toContain("Media manifest (exact media_urls order)");
+    expect(prompt).toContain(sceneStart);
+    expect(prompt).toContain(sceneEnd);
+    expect(prompt).toContain("Image 1 = media_urls[0]");
+    expect(prompt).toContain("Audio 1 = media_urls[16]");
+    expect(prompt).toContain("[storyboard]");
+    expect(prompt).toContain("[character]");
+    expect(prompt).toContain("[voice]");
+    expect(prompt).toContain("Render every audible event in the scene/storyboard");
+    expect(prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
+    nativeDialogue.forEach((cue) => expect(prompt).toContain(`{${cue.text}}`));
+    [...imageReferences, ...voiceReferences].forEach((reference, index) => {
+      expect(prompt).toContain(reference.name);
+      expect(prompt).toContain(`media_urls[${index}]`);
+    });
+    nativeDialogue.forEach((cue, index) => {
+      expect(prompt).toContain(
+        `Voice: media_urls[${imageReferences.length + index}] “${cue.speaker} native voice anchor”`,
+      );
+    });
+  });
+
+  it("rejects only an irreducibly oversized creative core without truncating it", () => {
+    expect(() => composeSeedancePrompt({
+      ...sceneRequest,
+      prompt: `START${"א".repeat(10_000)}END`,
+    }, 0)).toThrow(/cannot fit.*10,000-character limit.*no Seedance task was started/iu);
+  });
+
   it("identifies storyboard images as timed opening frames", () => {
     const instructions = composeSeedanceMediaReferenceInstructions([
       {

@@ -336,7 +336,7 @@ describe("storyboard generation references", () => {
 
     const nativePrepared = scenePromptWithExactDialogue(show, prompt, [option], false);
     expect(nativePrepared).toContain(
-      "[Rachel speaks here; use this speaker's line from the authoritative timed native-dialogue script]",
+      "[Rachel speaks per timed script]",
     );
     expect(nativePrepared).not.toContain("{Hold your positions.}");
     expect(nativePrepared).not.toContain("[Exact dialogue");
@@ -373,7 +373,7 @@ describe("storyboard generation references", () => {
     }, [option], false);
 
     expect(prepared).toContain(
-      "(matching the supplied location reference 'Command bridge')",
+      "[location ref: 'Command bridge']",
     );
     expect(prepared).not.toContain("@Command bridge");
   });

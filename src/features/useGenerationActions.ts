@@ -664,7 +664,7 @@ function providerSafeReferenceLabel(value: string) {
     .replace(/[“”"]/gu, "'")
     .replace(/\s+/gu, " ")
     .trim()
-    .slice(0, 160) || "selected media";
+    .slice(0, 120) || "selected media";
 }
 
 function inlineSeedanceReference(
@@ -674,25 +674,25 @@ function inlineSeedanceReference(
   const safeLabel = providerSafeReferenceLabel(label);
   switch (role) {
     case "character-identity":
-      return `(matching the supplied character identity reference '${safeLabel}')`;
+      return `[character ref: '${safeLabel}']`;
     case "location":
-      return `(matching the supplied location reference '${safeLabel}')`;
+      return `[location ref: '${safeLabel}']`;
     case "object":
-      return `(matching the supplied object reference '${safeLabel}')`;
+      return `[object ref: '${safeLabel}']`;
     case "sound-effect":
-      return `(using the supplied sound-effect reference '${safeLabel}')`;
+      return `[SFX ref: '${safeLabel}']`;
     case "music":
-      return `(using the supplied music reference '${safeLabel}')`;
+      return `[music ref: '${safeLabel}']`;
     case "voice":
-      return `(using the supplied voice-timbre reference '${safeLabel}')`;
+      return `[voice ref: '${safeLabel}']`;
     case "motion":
-      return `(following the supplied motion reference '${safeLabel}')`;
+      return `[motion ref: '${safeLabel}']`;
     case "storyboard":
-      return `(beginning from the supplied storyboard frame '${safeLabel}')`;
+      return `[storyboard ref: '${safeLabel}']`;
     case "style":
-      return `(matching the supplied style reference '${safeLabel}')`;
+      return `[style ref: '${safeLabel}']`;
     default:
-      return `(using the supplied project reference '${safeLabel}')`;
+      return `[media ref: '${safeLabel}']`;
   }
 }
 
@@ -713,7 +713,7 @@ export function scenePromptWithExactDialogue(
     const replacement = dialogue && spokenText
       ? preserveExactAudio
         ? `[Exact dialogue — ${dialogue.characterName}: “${spokenText}”]`
-        : `[${dialogue.characterName} speaks here; use this speaker's line from the authoritative timed native-dialogue script]`
+        : `[${dialogue.characterName} speaks per timed script]`
       : inlineSeedanceReference(
           referencedSlot
             ? mediaReferenceRole(
