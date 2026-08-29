@@ -1,10 +1,12 @@
 import type {
   Character,
+  DialogueLine,
   GeneratorSlot,
   LibraryEntity,
   LibraryKind,
   PromptValue,
   ResourceLibrary,
+  SceneAudioMode,
   ShowProject,
   StoryboardBeat,
 } from "./model";
@@ -13,7 +15,9 @@ export interface GenerationContext {
   ownerName: string;
   durationSeconds?: number;
   allowMusic?: boolean;
+  audioMode?: SceneAudioMode;
   storyboard?: StoryboardBeat[];
+  dialogueLines?: DialogueLine[];
   previousStoryboardBeat?: StoryboardBeat;
   implicitReferenceSlots: GeneratorSlot[];
   dialogue?: {
@@ -107,7 +111,9 @@ export function findGenerationContext(
           ownerName: scene.name,
           durationSeconds: scene.durationSeconds,
           allowMusic: scene.allowMusic === true,
+          audioMode: scene.audioMode ?? "exact",
           storyboard,
+          dialogueLines: scene.dialogueLines,
           implicitReferenceSlots: storyboard.map((beat) => beat.generator),
         };
       }

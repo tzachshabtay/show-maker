@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createDialogueLine,
   createEntity,
   createGeneratorSlot,
   createShow,
@@ -9,13 +10,16 @@ import type {
   GeneratorPurpose,
   GeneratorSlot,
   MediaCandidate,
+  MediaKind,
   ReferenceOption,
   ShowConfig,
 } from "../domain/model";
 import {
+  exactAudioCueStarts,
   orderedImagePromptReferences,
   previousStoryboardBeatContext,
   referenceText,
+  scenePromptWithExactDialogue,
   seedanceChannelForShow,
   seedanceReferenceDescription,
 } from "./useGenerationActions";
@@ -23,11 +27,12 @@ import {
 function selectedSlot(
   purpose: GeneratorPurpose,
   prompt: string,
+  mediaKind: MediaKind = "image",
 ): { slot: GeneratorSlot; candidate: MediaCandidate } {
-  const slot = createGeneratorSlot(purpose, "image");
+  const slot = createGeneratorSlot(purpose, mediaKind);
   const candidate: MediaCandidate = {
     id: `${purpose}-candidate`,
-    mediaKind: "image",
+    mediaKind,
     source: "generated",
     status: "complete",
     label: "Option 1",
@@ -240,6 +245,281 @@ describe("storyboard generation references", () => {
     )).toEqual([
       "The bridge has a circular command dais and blue practical lights.",
     ]);
+  });
+
+  it("collects every storyboard reuse time for one selected exact dialogue take", () => {
+    const show = createShow("Repeated exact dialogue");
+    const scene = createEntity("scenes", 1);
+    if (scene.kind !== "scene") throw new Error("Expected a scene");
+    scene.durationSeconds = 10;
+    scene.audioMode = "exact";
+    scene.generationMode = "storyboard";
+    const line = createDialogueLine(1);
+    line.generator = selectedSlot(
+      "dialogue-audio",
+      "Hold your positions.",
+      "audio",
+    ).slot;
+    line.spokenText.text = "Hold your positions.";
+    scene.dialogueLines.push(line);
+    const option: ReferenceOption = {
+      id: `slot:${line.generator.id}`,
+      stableTargetId: line.generator.id,
+      label: line.spokenText.text,
+      detail: "Selected audio",
+      path: ["Common", "Scenes", scene.name, "Dialog lines"],
+      mediaKind: "audio",
+      available: true,
+      scope: "common",
+    };
+    const referencedPrompt = (text: string) => ({
+      text: `${text} @${option.label}`,
+      referenceIds: [option.id],
+      referenceAttachments: [{ id: option.id, label: option.label }],
+    });
+    scene.storyboard = [
+      createStoryboardBeat(1, 4, referencedPrompt("The captain raises a hand as")),
+      createStoryboardBeat(2, 6, referencedPrompt("The alarm intensifies and she repeats")),
+    ];
+    show.common.scenes.push(scene);
+
+    expect(exactAudioCueStarts(
+      show,
+      scene.generator,
+      scene.prompt,
+      [option],
+    ).get(line.generator.id)).toEqual([0, 4]);
+
+    scene.audioMode = "native";
+    expect(exactAudioCueStarts(
+      show,
+      scene.generator,
+      scene.prompt,
+      [option],
+    ).size).toBe(0);
+  });
+
+  it("keeps exact dialogue wording and speaker identity in the Seedance scene prompt", () => {
+    const show = createShow("Exact dialogue prompt");
+    const character = createEntity("characters", 1);
+    if (character.kind !== "character") throw new Error("Expected a character");
+    character.name = "Rachel";
+    show.common.characters.push(character);
+    const scene = createEntity("scenes", 1);
+    if (scene.kind !== "scene") throw new Error("Expected a scene");
+    const line = createDialogueLine(1);
+    line.characterId = character.id;
+    line.spokenText.text = "Hold your positions.";
+    scene.dialogueLines.push(line);
+    show.common.scenes.push(scene);
+    const option: ReferenceOption = {
+      id: `slot:${line.generator.id}`,
+      stableTargetId: line.generator.id,
+      label: line.spokenText.text,
+      detail: "Selected audio",
+      path: ["Common", "Scenes", scene.name, "Dialog lines"],
+      mediaKind: "audio",
+      available: true,
+      scope: "common",
+    };
+    const prompt = {
+      text: `Rachel turns toward the crew and says @${option.label}`,
+      referenceIds: [option.id],
+      referenceAttachments: [{ id: option.id, label: option.label }],
+    };
+
+    const prepared = scenePromptWithExactDialogue(show, prompt, [option]);
+
+    expect(prepared).toContain("[Exact dialogue — Rachel: “Hold your positions.”]");
+    expect(prepared).not.toContain(`@${option.label}`);
+
+    const nativePrepared = scenePromptWithExactDialogue(show, prompt, [option], false);
+    expect(nativePrepared).toContain("[Requested dialogue — Rachel: “Hold your positions.”]");
+    expect(nativePrepared).not.toContain("[Exact dialogue");
+  });
+
+  it("uses the selected recording snapshot after the editable line is changed", () => {
+    const show = createShow("Locked selected dialogue");
+    const rachel = createEntity("characters", 1);
+    const uri = createEntity("characters", 2);
+    if (rachel.kind !== "character" || uri.kind !== "character") {
+      throw new Error("Expected characters");
+    }
+    rachel.name = "Rachel";
+    uri.name = "Uri";
+    show.common.characters.push(rachel, uri);
+    const scene = createEntity("scenes", 1);
+    if (scene.kind !== "scene") throw new Error("Expected a scene");
+    const line = createDialogueLine(1);
+    const selected = selectedSlot("dialogue-audio", "Hold your positions.", "audio");
+    selected.candidate.snapshot = {
+      ...selected.candidate.snapshot!,
+      dialogueCharacterId: rachel.id,
+      dialogueCharacterName: rachel.name,
+      dialogueSpokenText: "Hold your positions.",
+      dialogueDirection: "Firm, controlled command",
+    };
+    line.generator = selected.slot;
+    line.characterId = uri.id;
+    line.spokenText.text = "Take us home.";
+    scene.dialogueLines.push(line);
+    show.common.scenes.push(scene);
+    const option: ReferenceOption = {
+      id: `slot:${line.generator.id}`,
+      stableTargetId: line.generator.id,
+      label: line.spokenText.text,
+      detail: "Selected audio",
+      path: ["Common", "Scenes", scene.name, "Dialog lines"],
+      mediaKind: "audio",
+      available: true,
+      scope: "common",
+    };
+    const prompt = {
+      text: `The officer speaks @${option.label}`,
+      referenceIds: [option.id],
+      referenceAttachments: [{ id: option.id, label: option.label }],
+    };
+
+    const prepared = scenePromptWithExactDialogue(show, prompt, [option]);
+
+    expect(prepared).toContain("Rachel");
+    expect(prepared).toContain("Hold your positions.");
+    expect(prepared).not.toContain("Take us home.");
+  });
+
+  it("does not treat legacy director notes as words in the selected recording", () => {
+    const show = createShow("Legacy selected dialogue");
+    const character = createEntity("characters", 1);
+    if (character.kind !== "character") throw new Error("Expected a character");
+    character.name = "Rachel";
+    show.common.characters.push(character);
+    const scene = createEntity("scenes", 1);
+    if (scene.kind !== "scene") throw new Error("Expected a scene");
+    const line = createDialogueLine(1);
+    const selected = selectedSlot(
+      "dialogue-audio",
+      "Hold your positions.\n\nDirector notes: Firm, controlled command",
+      "audio",
+    );
+    line.generator = selected.slot;
+    line.characterId = character.id;
+    line.spokenText.text = "Edited after selecting.";
+    scene.dialogueLines.push(line);
+    show.common.scenes.push(scene);
+    const option: ReferenceOption = {
+      id: `slot:${line.generator.id}`,
+      stableTargetId: line.generator.id,
+      label: line.spokenText.text,
+      detail: "Selected audio",
+      path: ["Common", "Scenes", scene.name, "Dialog lines"],
+      mediaKind: "audio",
+      available: true,
+      scope: "common",
+    };
+    const prompt = {
+      text: `Rachel speaks @${option.label}`,
+      referenceIds: [option.id],
+      referenceAttachments: [{ id: option.id, label: option.label }],
+    };
+
+    const prepared = scenePromptWithExactDialogue(show, prompt, [option]);
+
+    expect(prepared).toContain("Hold your positions.");
+    expect(prepared).not.toContain("Director notes");
+    expect(prepared).not.toContain("Firm, controlled command");
+  });
+
+  it("keeps repeated direct-scene uses of one selected recording as separate cues", () => {
+    const show = createShow("Repeated direct dialogue");
+    const scene = createEntity("scenes", 1);
+    if (scene.kind !== "scene") throw new Error("Expected a scene");
+    scene.durationSeconds = 10;
+    scene.audioMode = "exact";
+    scene.generationMode = "direct";
+    const line = createDialogueLine(1);
+    line.generator = selectedSlot("dialogue-audio", "Again.", "audio").slot;
+    scene.dialogueLines.push(line);
+    show.common.scenes.push(scene);
+    const option: ReferenceOption = {
+      id: `slot:${line.generator.id}`,
+      stableTargetId: line.generator.id,
+      label: "Again.",
+      detail: "Selected audio",
+      path: ["Common", "Scenes", scene.name, "Dialog lines"],
+      mediaKind: "audio",
+      available: true,
+      scope: "common",
+    };
+    const prompt = {
+      text: `First @${option.label} then later @${option.label}`,
+      referenceIds: [option.id],
+      referenceAttachments: [
+        { id: option.id, label: option.label },
+        { id: option.id, label: option.label },
+      ],
+    };
+
+    expect(exactAudioCueStarts(show, scene.generator, prompt, [option]).get(
+      line.generator.id,
+    )).toEqual([0, 5]);
+
+    line.cueStartSeconds = 2;
+    expect(exactAudioCueStarts(show, scene.generator, prompt, [option]).get(
+      line.generator.id,
+    )).toEqual([2, 5]);
+  });
+
+  it("treats exact music as a parallel layer instead of pushing dialogue past the scene", () => {
+    const show = createShow("Parallel exact music");
+    const scene = createEntity("scenes", 1);
+    const music = createEntity("music", 1);
+    if (scene.kind !== "scene" || music.kind !== "music") {
+      throw new Error("Expected a scene and music asset");
+    }
+    scene.durationSeconds = 8;
+    scene.audioMode = "exact";
+    scene.allowMusic = true;
+    music.generator = selectedSlot("music-audio", "Long opening score", "audio").slot;
+    show.common.music.push(music);
+    const line = createDialogueLine(1);
+    line.generator = selectedSlot("dialogue-audio", "Launch now.", "audio").slot;
+    scene.dialogueLines.push(line);
+    show.common.scenes.push(scene);
+    const options: ReferenceOption[] = [
+      {
+        id: `slot:${music.generator.id}`,
+        stableTargetId: music.generator.id,
+        label: "Opening score",
+        detail: "Selected audio",
+        path: ["Common", "Music", music.name],
+        mediaKind: "audio",
+        available: true,
+        scope: "common",
+      },
+      {
+        id: `slot:${line.generator.id}`,
+        stableTargetId: line.generator.id,
+        label: "Launch now.",
+        detail: "Selected audio",
+        path: ["Common", "Scenes", scene.name, "Dialog lines"],
+        mediaKind: "audio",
+        available: true,
+        scope: "common",
+      },
+    ];
+    const prompt = {
+      text: "The score begins @Opening score as the captain says @Launch now.",
+      referenceIds: options.map((option) => option.id),
+      referenceAttachments: options.map((option) => ({
+        id: option.id,
+        label: option.label,
+      })),
+    };
+
+    const cues = exactAudioCueStarts(show, scene.generator, prompt, options);
+
+    expect(cues.get(music.generator.id)).toEqual([0]);
+    expect(cues.get(line.generator.id)).toEqual([0]);
   });
 
   it("keeps an explicitly reused storyboard frame's source description", () => {

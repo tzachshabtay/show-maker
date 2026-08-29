@@ -17,6 +17,10 @@ export type GenerationMediaReferenceRole =
   | "location"
   | "object"
   | "audio"
+  | "dialogue"
+  | "music"
+  | "sound-effect"
+  | "voice"
   | "motion"
   | "storyboard";
 
@@ -254,12 +258,15 @@ export function mediaReferenceRole(
     case "object-variation-image":
       return "object";
     case "character-voice":
+      return "voice";
+    case "dialogue-audio":
+      return "dialogue";
     case "music-audio":
     case "music-variation-audio":
+      return "music";
     case "sound-effect-audio":
     case "sound-effect-variation-audio":
-    case "dialogue-audio":
-      return "audio";
+      return "sound-effect";
     case "scene-video":
       return "motion";
     case "storyboard-image":

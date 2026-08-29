@@ -554,6 +554,8 @@ export function AudioEditor({
 function DialogueCard({
   line,
   index,
+  sceneDurationSeconds,
+  exactAudioEnabled,
   show,
   scope,
   onUpdate,
@@ -561,6 +563,8 @@ function DialogueCard({
 }: {
   line: DialogueLine;
   index: number;
+  sceneDurationSeconds: number;
+  exactAudioEnabled: boolean;
   show: ShowProject;
   scope: ScopeRef;
   onUpdate: (recipe: (line: DialogueLine) => void, label: string, coalesceKey?: string) => void;
@@ -600,17 +604,54 @@ function DialogueCard({
         <Button variant="ghost" size="icon" aria-label="Delete dialog line" onClick={() => setConfirmOpen(true)}><Trash2 size={15} /></Button>
       </div>
       <div className="dialogue-card__fields">
-        <Field label="Character">
-          <select
-            value={line.characterId ?? ""}
-            onChange={(event) =>
-              onUpdate((draft) => void (draft.characterId = event.target.value || undefined), "Choose dialog character")
-            }
+        <div className="dialogue-card__setup">
+          <Field label="Character">
+            <select
+              value={line.characterId ?? ""}
+              onChange={(event) =>
+                onUpdate((draft) => void (draft.characterId = event.target.value || undefined), "Choose dialog character")
+              }
+            >
+              <option value="">Select a character…</option>
+              {characters.map((option) => <option value={option.id} key={option.id}>{option.name}</option>)}
+            </select>
+          </Field>
+          <Field
+            label="Start at"
+            hint={exactAudioEnabled
+              ? "Seconds · blank = auto from storyboard beat/order"
+              : "Available in Exact referenced audio mode"}
           >
-            <option value="">Select a character…</option>
-            {characters.map((option) => <option value={option.id} key={option.id}>{option.name}</option>)}
-          </select>
-        </Field>
+            <TextInput
+              type="number"
+              disabled={!exactAudioEnabled}
+              min={0}
+              max={Math.max(0, sceneDurationSeconds - 0.01)}
+              step={0.1}
+              placeholder="Auto"
+              value={line.cueStartSeconds ?? ""}
+              onChange={(event) => {
+                const value = event.target.value;
+                onUpdate(
+                  (draft) => {
+                    if (!value.trim()) {
+                      delete draft.cueStartSeconds;
+                      return;
+                    }
+                    const parsed = Number(value);
+                    if (!Number.isFinite(parsed)) return;
+                    draft.cueStartSeconds = Math.min(
+                      Math.max(0, sceneDurationSeconds - 0.01),
+                      Math.max(0, Math.round(parsed * 100) / 100),
+                    );
+                  },
+                  "Change dialog cue start",
+                  `dialogue:${line.id}:cue-start`,
+                );
+              }}
+            />
+          </Field>
+        </div>
         <PromptEditor
           label="Text to say"
           value={line.spokenText}
@@ -683,6 +724,7 @@ export function SceneEditor({
   const [pendingInitialBeatIds, setPendingInitialBeatIds] = useState<string[]>([]);
   const startedInitialBeatIds = useRef(new Set<string>());
   const sceneGenerationMode = entity.generationMode === "storyboard" ? "storyboard" : "direct";
+  const sceneAudioMode = entity.audioMode === "native" ? "native" : "exact";
   const storyboardPrompt = useMemo(
     () => composeStoryboardPrompt(entity.prompt, entity.storyboard),
     [entity.prompt, entity.storyboard],
@@ -840,7 +882,21 @@ export function SceneEditor({
               value={entity.durationSeconds}
               onChange={(event) =>
                 update(
-                  (draft) => void (draft.durationSeconds = Math.min(30, Math.max(4, Math.round(Number(event.target.value))))),
+                  (draft) => {
+                    const durationSeconds = Math.min(
+                      30,
+                      Math.max(4, Math.round(Number(event.target.value))),
+                    );
+                    draft.durationSeconds = durationSeconds;
+                    for (const line of draft.dialogueLines) {
+                      if (
+                        line.cueStartSeconds !== undefined &&
+                        line.cueStartSeconds >= durationSeconds
+                      ) {
+                        line.cueStartSeconds = Math.max(0, durationSeconds - 0.01);
+                      }
+                    }
+                  },
                   "Change scene duration",
                   `scene:${entity.id}:duration`,
                 )
@@ -864,9 +920,59 @@ export function SceneEditor({
             />
             <span>
               <strong>Allow music</strong>
-              <small>Permit background music or score in this clip.</small>
+              <small>{sceneAudioMode === "exact"
+                ? "Permit selected music references in the exact mix; exact mode never invents a score."
+                : "Permit Seedance to synthesize background music or score in this clip."}</small>
             </span>
           </label>
+          <Field label="Audio output">
+            <div
+              className="scene-audio-mode-picker"
+              role="radiogroup"
+              aria-label="Scene audio output mode"
+            >
+              {([
+                [
+                  "exact",
+                  "Exact referenced audio",
+                  "Seedance audio is disabled; selected dialogue, sound effects, and music are mixed exactly.",
+                ],
+                [
+                  "native",
+                  "Seedance native audio",
+                  "Audio references are generative; voices and exact wording may change.",
+                ],
+              ] as const).map(([mode, label, description]) => {
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-label={`${label}. ${description}`}
+                    aria-checked={sceneAudioMode === mode}
+                    className={sceneAudioMode === mode ? "is-active" : ""}
+                    key={mode}
+                    onClick={() =>
+                      update(
+                        (draft) => {
+                          draft.audioMode = mode;
+                          draft.updatedAt = nowIso();
+                        },
+                        mode === "exact"
+                          ? "Use exact referenced audio"
+                          : "Use Seedance native audio",
+                      )
+                    }
+                  >
+                    <span className="scene-audio-mode-picker__marker" aria-hidden="true" />
+                    <span>
+                      <strong>{label}</strong>
+                      <small>{description}</small>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </Field>
         </div>
       </div>
 
@@ -1124,6 +1230,8 @@ export function SceneEditor({
                 key={line.id}
                 line={line}
                 index={index}
+                sceneDurationSeconds={entity.durationSeconds}
+                exactAudioEnabled={sceneAudioMode === "exact"}
                 show={show}
                 scope={scope}
                 onUpdate={(recipe, label, coalesceKey) =>

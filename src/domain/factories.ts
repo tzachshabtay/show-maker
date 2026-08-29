@@ -252,6 +252,7 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
     prompt: emptyPrompt(),
     durationSeconds: 8,
     allowMusic: false,
+    audioMode: "exact",
     generationMode: "direct",
     storyboard: [],
     generator: createGeneratorSlot("scene-video", "video"),

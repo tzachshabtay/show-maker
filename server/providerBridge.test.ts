@@ -1,4 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildSeedanceVideoPayload,
@@ -11,6 +15,7 @@ import {
   generateSeedanceOption,
   hydrateGenerationMediaReferences,
   isPrivateNetworkAddress,
+  mixExactAudioIntoSeedanceVideo,
   NO_BACKGROUND_MUSIC_INSTRUCTION,
   normalizeStoryboardBeatDurations,
   parseCharacterConceptResponse,
@@ -32,7 +37,7 @@ const seedanceMediaToolsAvailable = ["ffmpeg", "ffprobe"].every((executable) =>
   spawnSync(executable, ["-version"], { stdio: "ignore" }).status === 0,
 );
 
-function pcmWav(durationSeconds: number) {
+function pcmWav(durationSeconds: number, frequency = 440) {
   const sampleRate = 8_000;
   const channelCount = 1;
   const bytesPerSample = 2;
@@ -53,13 +58,13 @@ function pcmWav(durationSeconds: number) {
   wav.write("data", 36, "ascii");
   wav.writeUInt32LE(dataByteLength, 40);
   for (let index = 0; index < sampleCount; index += 1) {
-    const sample = Math.round(Math.sin(2 * Math.PI * 440 * index / sampleRate) * 8_000);
+    const sample = Math.round(Math.sin(2 * Math.PI * frequency * index / sampleRate) * 8_000);
     wav.writeInt16LE(sample, 44 + index * bytesPerSample);
   }
   return wav;
 }
 
-function shortH264Video() {
+function h264Video(durationSeconds = 1.5) {
   const result = spawnSync(
     "ffmpeg",
     [
@@ -69,7 +74,7 @@ function shortH264Video() {
       "-f",
       "lavfi",
       "-i",
-      "color=c=black:s=320x320:r=24:d=1.5",
+      `color=c=black:s=320x320:r=24:d=${durationSeconds}`,
       "-an",
       "-c:v",
       "libx264",
@@ -87,6 +92,74 @@ function shortH264Video() {
     throw new Error(`Could not create short H.264 test video: ${result.stderr.toString()}`);
   }
   return Buffer.from(result.stdout);
+}
+
+function withTemporaryMedia<T>(bytes: Buffer, extension: string, inspect: (filename: string) => T) {
+  const directory = mkdtempSync(path.join(tmpdir(), "show-maker-media-test-"));
+  const filename = path.join(directory, `media.${extension}`);
+  try {
+    writeFileSync(filename, bytes);
+    return inspect(filename);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function probeMedia(bytes: Buffer) {
+  return withTemporaryMedia(bytes, "mp4", (filename) => {
+    const result = spawnSync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration:stream=codec_type,codec_name,sample_rate,channels",
+        "-of",
+        "json",
+        filename,
+      ],
+      { encoding: "utf8", maxBuffer: 1024 * 1024 },
+    );
+    if (result.status !== 0) {
+      throw new Error(`Could not probe mixed media: ${result.stderr}`);
+    }
+    return JSON.parse(result.stdout) as {
+      format?: { duration?: string };
+      streams?: Array<{
+        codec_type?: string;
+        codec_name?: string;
+        sample_rate?: string;
+        channels?: number;
+      }>;
+    };
+  });
+}
+
+function copiedVideoStreamHash(bytes: Buffer) {
+  return withTemporaryMedia(bytes, "mp4", (filename) => {
+    const result = spawnSync(
+      "ffmpeg",
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-i",
+        filename,
+        "-map",
+        "0:v:0",
+        "-c:v",
+        "copy",
+        "-f",
+        "data",
+        "pipe:1",
+      ],
+      { maxBuffer: 8 * 1024 * 1024 },
+    );
+    if (result.status !== 0) {
+      throw new Error(`Could not hash copied video stream: ${result.stderr.toString()}`);
+    }
+    return createHash("sha256").update(result.stdout).digest("hex");
+  });
 }
 
 const hebrewAudition =
@@ -824,6 +897,78 @@ describe("Seedance 2.5 scene generation", () => {
     expect(allowedPrompt).toContain(sceneRequest.prompt);
   });
 
+  it("disables generated audio and reserves exact selected dialogue for post-mix", () => {
+    const exactDialogue = {
+      stagingId: "staged_exact_dialogue_123456",
+      name: "Rachel exact line reading",
+      mediaKind: "audio" as const,
+      role: "dialogue",
+      mediaUrl: "https://private.example.test/rachel-line.wav?signed=yes",
+      durationSeconds: 2.05,
+      preserveExactAudio: true,
+      cueStartSeconds: [1.25, 5.5],
+    };
+
+    const exactPayload = buildSeedanceVideoPayload(
+      { ...sceneRequest, mediaReferences: [exactDialogue] },
+      0,
+    );
+    const ordinaryPayload = buildSeedanceVideoPayload(
+      {
+        ...sceneRequest,
+        mediaReferences: [{
+          ...exactDialogue,
+          preserveExactAudio: false,
+          cueStartSeconds: undefined,
+        }],
+      },
+      0,
+    );
+
+    expect(exactPayload.generate_audio).toBe(false);
+    expect(ordinaryPayload.generate_audio).toBe(true);
+    expect(exactPayload.prompt).toMatch(/generate silent visuals|do not generate[^.]+(?:speech|dialogue)/iu);
+    expect(exactPayload.prompt).toMatch(/exact audio post-production/iu);
+    expect(exactPayload.prompt).toMatch(/original recordings[^.]+final soundtrack/iu);
+    expect(exactPayload.prompt).toContain("1.250s");
+    expect(exactPayload.prompt).toContain("5.500s");
+    expect(exactPayload.prompt).toMatch(/lip-sync precisely/iu);
+    expect(ordinaryPayload.prompt).not.toMatch(/exact audio post-production/iu);
+
+    const silentExactPayload = buildSeedanceVideoPayload(
+      { ...sceneRequest, audioMode: "exact" },
+      0,
+    );
+    expect(silentExactPayload.generate_audio).toBe(false);
+    expect(silentExactPayload.prompt).toMatch(/silent visuals|no synthesized soundtrack/iu);
+
+    expect(() => buildSeedanceVideoPayload(
+      {
+        ...sceneRequest,
+        allowMusic: false,
+        mediaReferences: [{
+          ...exactDialogue,
+          role: "music",
+          preserveExactAudio: false,
+          cueStartSeconds: undefined,
+        }],
+      },
+      0,
+    )).toThrow(/Allow music is off/iu);
+    expect(() => buildSeedanceVideoPayload(
+      {
+        ...sceneRequest,
+        mediaReferences: [{
+          ...exactDialogue,
+          role: "music",
+          preserveExactAudio: false,
+          cueStartSeconds: undefined,
+        }],
+      },
+      0,
+    )).toThrow(/Allow music is off/iu);
+  });
+
   it("switches to media-to-video and keeps every staged reference in prompt order", () => {
     const mediaReferences = [
       {
@@ -866,7 +1011,8 @@ describe("Seedance 2.5 scene generation", () => {
       payload.prompt.indexOf("Video 1 (media_urls item 3"),
     );
     expect(payload.prompt).toContain("preserve the architecture");
-    expect(payload.prompt).toContain("preserve its requested sonic identity");
+    expect(payload.prompt).toContain("generative sound-effect guidance");
+    expect(payload.prompt).toContain("synchronize the visible cause and reaction");
     expect(payload.prompt).toContain("preserve the relevant subject design");
     expect(payload.prompt).toContain(mediaReferences[0].description);
   });
@@ -1010,6 +1156,80 @@ describe("Seedance 2.5 scene generation", () => {
     expect(compactedDescription.length).toBeLessThanOrEqual(1000);
     expect(compactedDescription).not.toBe(oversizedDescription);
     expect(compactedDescription).not.toMatch(/\s{2,}/u);
+  });
+
+  it("hydrates exact-audio reuse cues only for trusted staged audio within the scene", async () => {
+    const attackerBytes = Buffer.from("attacker-controlled-audio");
+    const trustedBytes = pcmWav(0.75, 660);
+    const [exactAudio] = await hydrateGenerationMediaReferences(
+      [{
+        stagingId: "exact_audio_reference_123456",
+        name: "Exact Rachel line",
+        mediaKind: "audio",
+        role: "dialogue",
+        preserveExactAudio: true,
+        cueStartSeconds: [1.25, 5.5],
+        mediaUrl: "https://attacker.invalid/injected.wav",
+        durationSeconds: 29,
+        sourceBytes: attackerBytes,
+        sourceMimeType: "audio/mpeg",
+      }],
+      async () => ({
+        mediaKind: "audio",
+        mediaUrl: "https://trusted.example.test/rachel.wav?signed=yes",
+        durationSeconds: 2.05,
+        sourceBytes: trustedBytes,
+        sourceMimeType: "audio/wav",
+      }),
+      8,
+    );
+
+    expect(exactAudio).toMatchObject({
+      mediaKind: "audio",
+      mediaUrl: "https://trusted.example.test/rachel.wav?signed=yes",
+      durationSeconds: 2.05,
+      preserveExactAudio: true,
+      cueStartSeconds: [1.25, 5.5],
+      sourceMimeType: "audio/wav",
+    });
+    expect(exactAudio?.sourceBytes).toBe(trustedBytes);
+    expect(exactAudio?.sourceBytes).not.toBe(attackerBytes);
+    expect(exactAudio?.sourceBytes?.equals(attackerBytes)).toBe(false);
+
+    await expect(hydrateGenerationMediaReferences(
+      [{
+        stagingId: "exact_image_reference_123456",
+        name: "Not audio",
+        mediaKind: "image",
+        role: "content",
+        preserveExactAudio: true,
+        cueStartSeconds: [1],
+      }],
+      async () => ({
+        mediaKind: "image",
+        mediaUrl: "https://trusted.example.test/frame.png?signed=yes",
+      }),
+      8,
+    )).rejects.toThrow(/exact audio|audio reference/iu);
+
+    for (const cueStartSeconds of [[-0.01], [7.9996], [8]]) {
+      await expect(hydrateGenerationMediaReferences(
+        [{
+          stagingId: "invalid_exact_audio_cue_123456",
+          name: "Invalid exact cue",
+          mediaKind: "audio",
+          role: "dialogue",
+          preserveExactAudio: true,
+          cueStartSeconds,
+        }],
+        async () => ({
+          mediaKind: "audio",
+          mediaUrl: "https://trusted.example.test/line.wav?signed=yes",
+          durationSeconds: 2.05,
+        }),
+        8,
+      )).rejects.toThrow(/cue|start/iu);
+    }
   });
 
   it("rejects missing, mismatched, and non-HTTPS staged media", async () => {
@@ -1166,8 +1386,64 @@ describe("Seedance 2.5 scene generation", () => {
     "continues rejecting sub-two-second video references instead of padding them",
     async () => {
       await expect(
-        prepareStagedMedia("video", "video/mp4", shortH264Video()),
+        prepareStagedMedia("video", "video/mp4", h264Video()),
       ).rejects.toThrow("between 2 and 30 seconds long");
+    },
+  );
+
+  it.skipIf(!seedanceMediaToolsAvailable)(
+    "mixes selected dialogue at each cue while copying the Seedance H.264 stream",
+    async () => {
+      const sourceVideo = h264Video(4);
+      const mixed = await mixExactAudioIntoSeedanceVideo(
+        sourceVideo,
+        [
+          {
+            bytes: pcmWav(0.65, 440),
+            mimeType: "audio/wav",
+            startSeconds: 0.5,
+          },
+          {
+            bytes: pcmWav(0.75, 880),
+            mimeType: "audio/wav",
+            startSeconds: 2.25,
+          },
+        ],
+        4,
+      );
+
+      const probe = probeMedia(mixed);
+      const durationSeconds = Number(probe.format?.duration);
+      expect(durationSeconds).toBeGreaterThanOrEqual(3.9);
+      expect(durationSeconds).toBeLessThanOrEqual(4.1);
+      expect(probe.streams).toHaveLength(2);
+      expect(probe.streams).toContainEqual(
+        expect.objectContaining({ codec_type: "video", codec_name: "h264" }),
+      );
+      expect(probe.streams).toContainEqual(
+        expect.objectContaining({
+          codec_type: "audio",
+          codec_name: "aac",
+          sample_rate: "48000",
+          channels: 2,
+        }),
+      );
+      expect(copiedVideoStreamHash(mixed)).toBe(copiedVideoStreamHash(sourceVideo));
+    },
+  );
+
+  it.skipIf(!seedanceMediaToolsAvailable)(
+    "rejects a mixed result whose audio hides a truncated video stream",
+    async () => {
+      await expect(mixExactAudioIntoSeedanceVideo(
+        h264Video(1),
+        [{
+          bytes: pcmWav(0.65, 440),
+          mimeType: "audio/wav",
+          startSeconds: 0.5,
+        }],
+        4,
+      )).rejects.toThrow(/final media verification/iu);
     },
   );
 
@@ -1206,6 +1482,44 @@ describe("Seedance 2.5 scene generation", () => {
       buildSeedanceVideoPayload({ ...sceneRequest, stylePrompt: "Match @Style board" }, 0),
     ).toThrow("unresolved @ references");
   });
+
+  it.skipIf(!seedanceMediaToolsAvailable)(
+    "rejects an unreadable exact recording before starting a paid Seedance task",
+    async () => {
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        await expect(generateSeedanceOption(
+          {
+            seedanceApiKey: "local-test-key",
+            openAiImageModel: "gpt-image-2",
+            openAiConceptModel: "gpt-5.4-mini",
+            elevenLabsOutputFormat: "mp3_44100_128",
+            source: "Show Maker .env",
+          },
+          {
+            ...sceneRequest,
+            mediaReferences: [{
+              stagingId: "unreadable_exact_audio_123456",
+              name: "Unreadable exact line",
+              mediaKind: "audio",
+              role: "dialogue",
+              mediaUrl: "https://private.example.test/unreadable.wav?signed=yes",
+              durationSeconds: 2.05,
+              preserveExactAudio: true,
+              cueStartSeconds: [1],
+              sourceBytes: Buffer.from("not a readable wave file"),
+              sourceMimeType: "audio/wav",
+            }],
+          },
+          0,
+        )).rejects.toThrow(/could not be decoded|selected exact audio/iu);
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it("blocks local and IPv4-mapped download addresses", () => {
     expect(isPrivateNetworkAddress("127.0.0.1")).toBe(true);

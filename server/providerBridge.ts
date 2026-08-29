@@ -44,6 +44,9 @@ const MAX_STORYBOARD_PROMPT_LENGTH = 12_000;
 const MAX_STORYBOARD_BEAT_PROMPT_LENGTH = 2_000;
 const MAX_SEEDANCE_PROMPT_LENGTH = 10_000;
 const MAX_MEDIA_REFERENCE_DESCRIPTION_LENGTH = 1_000;
+const MAX_EXACT_AUDIO_CUES = 64;
+const EXACT_AUDIO_SAMPLE_RATE = 48_000;
+const MAX_MIXED_SEEDANCE_VIDEO_BYTES = 160 * 1024 * 1024;
 const STORYBOARD_PLANNER_TIMEOUT_MS = 60_000;
 const SEEDANCE_API_BASE = "https://www.seedance2ai.io/api/v1";
 const SEEDANCE_MODEL = "seedance25";
@@ -103,6 +106,14 @@ export interface GenerationMediaReference {
   mediaUrl?: string;
   /** Assigned exclusively by the provider bridge after validating staged media. */
   durationSeconds?: number;
+  /** Selected audio is mixed back after video generation instead of regenerated. */
+  preserveExactAudio?: boolean;
+  /** A selected clip may be reused at multiple scene times. */
+  cueStartSeconds?: number[];
+  /** Trusted original staged bytes; never accepted from the client. */
+  sourceBytes?: Buffer;
+  /** Trusted original staged MIME type; never accepted from the client. */
+  sourceMimeType?: string;
 }
 
 export interface GenerationRequest {
@@ -118,6 +129,7 @@ export interface GenerationRequest {
   canvas?: { width: number; height: number };
   durationSeconds?: number;
   allowMusic?: boolean;
+  audioMode?: "exact" | "native";
   voiceId?: string;
   speechText?: string;
   direction?: string;
@@ -180,6 +192,8 @@ interface StagedMediaRecord {
   mediaKind: GenerationMediaKind;
   mimeType: string;
   durationSeconds?: number;
+  sourceBytes?: Buffer;
+  sourceMimeType?: string;
   runtime: ReferenceStagingRuntime;
 }
 
@@ -710,6 +724,281 @@ export async function prepareStagedMedia(
   };
 }
 
+export interface ExactAudioOverlay {
+  bytes: Buffer;
+  mimeType: string;
+  startSeconds: number;
+}
+
+interface ExactAudioTemporaryInput {
+  filename: string;
+  overlay: ExactAudioOverlay;
+}
+
+function normalizedExactAudioOverlays(
+  overlays: ExactAudioOverlay[],
+  durationSeconds: number,
+) {
+  if (
+    !Number.isInteger(durationSeconds) ||
+    durationSeconds < 4 ||
+    durationSeconds > 30
+  ) {
+    throw new HttpError(
+      "Exact audio mixing requires a whole-second scene duration from 4 to 30 seconds.",
+    );
+  }
+  if (!overlays.length || overlays.length > MAX_EXACT_AUDIO_CUES) {
+    throw new HttpError(
+      `Exact audio mixing requires between 1 and ${MAX_EXACT_AUDIO_CUES} cues.`,
+    );
+  }
+  return overlays.map((overlay) => {
+    if (
+      !Buffer.isBuffer(overlay.bytes) ||
+      overlay.bytes.byteLength < 1 ||
+      overlay.bytes.byteLength > SEEDANCE_REFERENCE_LIMITS.audio.bytes
+    ) {
+      throw new HttpError("An exact audio cue has invalid or oversized source data.");
+    }
+    const mimeType = overlay.mimeType.trim().toLowerCase();
+    if (!seedanceReferenceExtension(mimeType, "audio")) {
+      throw new HttpError("Exact audio cues must use MP3 or WAV source files.");
+    }
+    if (
+      !Number.isFinite(overlay.startSeconds) ||
+      overlay.startSeconds < 0 ||
+      overlay.startSeconds >= durationSeconds
+    ) {
+      throw new HttpError(
+        "Every exact audio cue must start at or after 0 and before the end of the scene.",
+      );
+    }
+    const startSeconds = Math.round(overlay.startSeconds * 1000) / 1000;
+    if (startSeconds >= durationSeconds) {
+      throw new HttpError(
+        "Every exact audio cue must start before the end of the scene after millisecond normalization.",
+      );
+    }
+    return {
+      bytes: overlay.bytes,
+      mimeType,
+      startSeconds,
+    };
+  });
+}
+
+function exactAudioFilterGraph(
+  inputs: ExactAudioTemporaryInput[],
+  durationSeconds: number,
+  inputOffset: number,
+) {
+  const sceneSamples = durationSeconds * EXACT_AUDIO_SAMPLE_RATE;
+  const filters = [
+    `anullsrc=r=${EXACT_AUDIO_SAMPLE_RATE}:cl=stereo,atrim=end_sample=${sceneSamples},asetpts=N/SR/TB[silence]`,
+  ];
+  inputs.forEach(({ overlay }, index) => {
+    const startSamples = Math.round(overlay.startSeconds * EXACT_AUDIO_SAMPLE_RATE);
+    const playableSamples = Math.max(1, sceneSamples - startSamples);
+    filters.push(
+      `[${index + inputOffset}:a:0]` +
+        `aresample=${EXACT_AUDIO_SAMPLE_RATE}:async=0:first_pts=0,` +
+        `aformat=sample_fmts=fltp:sample_rates=${EXACT_AUDIO_SAMPLE_RATE}:channel_layouts=stereo,` +
+        `atrim=end_sample=${playableSamples},asetpts=N/SR/TB,` +
+        `adelay=delays=${startSamples}S:all=1[a${index}]`,
+    );
+  });
+  const mixInputs = ["[silence]", ...inputs.map((_, index) => `[a${index}]`)].join("");
+  filters.push(
+    `${mixInputs}amix=inputs=${inputs.length + 1}:duration=first:` +
+      "dropout_transition=0:normalize=0," +
+      "alimiter=limit=0.891251:attack=5:release=50:level=disabled:latency=1," +
+      `atrim=end_sample=${sceneSamples},asetpts=N/SR/TB[aout]`,
+  );
+  return filters.join(";");
+}
+
+async function withExactAudioTemporaryInputs<T>(
+  overlays: ExactAudioOverlay[],
+  durationSeconds: number,
+  operation: (inputs: ExactAudioTemporaryInput[], directory: string) => Promise<T>,
+) {
+  const normalized = normalizedExactAudioOverlays(overlays, durationSeconds);
+  const directory = await mkdtemp(path.join(tmpdir(), "show-maker-exact-audio-"));
+  const filenames = new Map<Buffer, string>();
+  try {
+    const inputs: ExactAudioTemporaryInput[] = [];
+    for (const overlay of normalized) {
+      let filename = filenames.get(overlay.bytes);
+      if (!filename) {
+        const extension = seedanceReferenceExtension(overlay.mimeType, "audio");
+        if (!extension) {
+          throw new HttpError("Exact audio cues must use MP3 or WAV source files.");
+        }
+        filename = path.join(directory, `audio-${filenames.size}.${extension}`);
+        await writeFile(filename, overlay.bytes, { mode: 0o600 });
+        filenames.set(overlay.bytes, filename);
+      }
+      inputs.push({ filename, overlay });
+    }
+    return await operation(inputs, directory);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function exactAudioFfmpegError(error: unknown, action: string) {
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    return new HttpError(
+      "ffmpeg is required for exact referenced audio. Install ffmpeg and restart Show Maker.",
+      503,
+    );
+  }
+  const stderr = (error as { stderr?: Buffer | string }).stderr;
+  const detail = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : stderr;
+  const compactDetail = detail?.trim().replace(/\s+/gu, " ").slice(0, 240);
+  return new HttpError(
+    `${action}${compactDetail ? `: ${compactDetail}` : "."}`,
+    422,
+  );
+}
+
+async function preflightExactAudioMix(
+  overlays: ExactAudioOverlay[],
+  durationSeconds: number,
+) {
+  await withExactAudioTemporaryInputs(overlays, durationSeconds, async (inputs) => {
+    const args = ["-nostdin", "-hide_banner", "-loglevel", "error"];
+    for (const input of inputs) args.push("-i", input.filename);
+    args.push(
+      "-filter_complex_threads",
+      "1",
+      "-filter_complex",
+      exactAudioFilterGraph(inputs, durationSeconds, 0),
+      "-map",
+      "[aout]",
+      "-f",
+      "null",
+      "-",
+    );
+    try {
+      await execFileAsync("ffmpeg", args, {
+        timeout: Math.max(30_000, durationSeconds * 4_000),
+        maxBuffer: 4 * 1024 * 1024,
+      });
+    } catch (error) {
+      throw exactAudioFfmpegError(
+        error,
+        "The selected exact audio could not be decoded and mixed",
+      );
+    }
+  });
+}
+
+export async function mixExactAudioIntoSeedanceVideo(
+  videoBytes: Buffer,
+  overlays: ExactAudioOverlay[],
+  durationSeconds: number,
+) {
+  if (!Buffer.isBuffer(videoBytes) || !videoBytes.byteLength) {
+    throw new HttpError("Seedance returned an empty video for exact audio mixing.", 502);
+  }
+  if (videoBytes.byteLength > MAX_SEEDANCE_VIDEO_BYTES) {
+    throw new HttpError("Seedance returned a video larger than 128 MB.", 502);
+  }
+  return withExactAudioTemporaryInputs(
+    overlays,
+    durationSeconds,
+    async (inputs, directory) => {
+      const inputVideo = path.join(directory, "seedance-input.mp4");
+      const outputVideo = path.join(directory, "show-maker-exact-audio.mp4");
+      await writeFile(inputVideo, videoBytes, { mode: 0o600 });
+      const args = [
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        inputVideo,
+      ];
+      for (const input of inputs) args.push("-i", input.filename);
+      args.push(
+        "-filter_complex_threads",
+        "1",
+        "-filter_complex",
+        exactAudioFilterGraph(inputs, durationSeconds, 1),
+        "-map",
+        "0:v:0",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-profile:a",
+        "aac_low",
+        "-b:a",
+        "192k",
+        "-ar",
+        String(EXACT_AUDIO_SAMPLE_RATE),
+        "-ac",
+        "2",
+        "-threads:a",
+        "1",
+        "-t",
+        String(durationSeconds),
+        "-sn",
+        "-dn",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-movflags",
+        "+faststart",
+        outputVideo,
+      );
+      try {
+        await execFileAsync("ffmpeg", args, {
+          timeout: Math.max(60_000, durationSeconds * 8_000),
+          maxBuffer: 4 * 1024 * 1024,
+        });
+      } catch (error) {
+        throw exactAudioFfmpegError(
+          error,
+          "The exact recordings could not be added to the Seedance video",
+        );
+      }
+      const mixed = await readFile(outputVideo);
+      if (!mixed.byteLength || mixed.byteLength > MAX_MIXED_SEEDANCE_VIDEO_BYTES) {
+        throw new HttpError(
+          "The exact-audio video is empty or exceeds Show Maker's 160 MB limit.",
+          502,
+        );
+      }
+      const probe = await probeTimedMedia(mixed, "video/mp4");
+      const videoStream = probe.streams?.find((stream) => stream.codec_type === "video");
+      const hasAudio = probe.streams?.some((stream) => stream.codec_type === "audio");
+      const mixedDuration = parseFiniteNumber(probe.format?.duration);
+      const mixedVideoDuration = parseFiniteNumber(videoStream?.duration);
+      if (
+        !videoStream ||
+        !hasAudio ||
+        mixedDuration === undefined ||
+        mixedVideoDuration === undefined ||
+        Math.abs(mixedDuration - durationSeconds) > 0.15 ||
+        Math.abs(mixedVideoDuration - durationSeconds) > 0.15
+      ) {
+        throw new HttpError(
+          "The exact-audio video failed its final media verification.",
+          502,
+        );
+      }
+      return mixed;
+    },
+  );
+}
+
 function sendJson(response: ServerResponse, status: number, value: unknown) {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -849,13 +1138,15 @@ export interface SeedanceVideoPayload {
   aspect_ratio: SeedanceAspectRatio;
   duration: string;
   resolution: SeedanceResolution;
-  generate_audio: true;
+  generate_audio: boolean;
 }
 
 export interface ResolvedStagingMedia {
   mediaKind: GenerationMediaKind;
   mediaUrl: string;
   durationSeconds?: number;
+  sourceBytes?: Buffer;
+  sourceMimeType?: string;
 }
 
 type StagedMediaResolver = (
@@ -884,6 +1175,56 @@ function compactNormalizedText(value: string, maxLength: number) {
     ? prefix.slice(0, lastSpace)
     : prefix;
   return `${boundary.trimEnd()}…`;
+}
+
+function normalizedExactAudioCues(
+  reference: GenerationMediaReference,
+  mediaKind: GenerationMediaKind,
+  sceneDurationSeconds?: number,
+) {
+  if (reference.preserveExactAudio !== true) return undefined;
+  if (mediaKind !== "audio") {
+    throw new HttpError("Only audio references can be preserved in the exact scene mix.");
+  }
+  if (
+    !Number.isInteger(sceneDurationSeconds) ||
+    (sceneDurationSeconds as number) < 4 ||
+    (sceneDurationSeconds as number) > 30
+  ) {
+    throw new HttpError(
+      "Exact audio references require a whole-second scene duration from 4 to 30 seconds.",
+    );
+  }
+  const rawCueValue = reference.cueStartSeconds as unknown;
+  const rawCues = Array.isArray(rawCueValue)
+    ? rawCueValue
+    : typeof rawCueValue === "number"
+      ? [rawCueValue]
+      : [];
+  if (!rawCues.length || rawCues.length > MAX_EXACT_AUDIO_CUES) {
+    throw new HttpError(
+      `Exact audio references need between 1 and ${MAX_EXACT_AUDIO_CUES} cue times.`,
+    );
+  }
+  const cues = rawCues.map((value) => {
+    if (
+      !Number.isFinite(value) ||
+      value < 0 ||
+      value >= (sceneDurationSeconds as number)
+    ) {
+      throw new HttpError(
+        "Exact audio cue starts must be at or after 0 and before the end of the scene.",
+      );
+    }
+    const rounded = Math.round(value * 1000) / 1000;
+    if (rounded >= (sceneDurationSeconds as number)) {
+      throw new HttpError(
+        "Exact audio cue starts must remain before the end of the scene after millisecond normalization.",
+      );
+    }
+    return rounded;
+  });
+  return [...new Set(cues)].sort((left, right) => left - right);
 }
 
 function assertHttpsMediaUrl(value: string) {
@@ -941,6 +1282,7 @@ export function validateSeedanceMediaReferences(
 export async function hydrateGenerationMediaReferences(
   references: GenerationMediaReference[] | undefined,
   resolveStagedMedia: StagedMediaResolver,
+  sceneDurationSeconds?: number,
 ) {
   if (!references?.length) return [];
   const hydrated: GenerationMediaReference[] = [];
@@ -959,6 +1301,17 @@ export async function hydrateGenerationMediaReferences(
     if (staged.mediaKind !== requestedKind) {
       throw new HttpError(`Reference ${rawReference.name || stagingId} has the wrong media type.`);
     }
+    const cueStartSeconds = normalizedExactAudioCues(
+      rawReference,
+      requestedKind,
+      sceneDurationSeconds,
+    );
+    if (cueStartSeconds && (!staged.sourceBytes?.byteLength || !staged.sourceMimeType)) {
+      throw new HttpError(
+        `Reference ${rawReference.name || stagingId} no longer has its original audio bytes. Upload it again.`,
+        500,
+      );
+    }
     const description = typeof rawReference.description === "string"
       ? compactNormalizedText(
           rawReference.description,
@@ -973,13 +1326,44 @@ export async function hydrateGenerationMediaReferences(
       description: description || undefined,
       mediaUrl: assertHttpsMediaUrl(staged.mediaUrl),
       durationSeconds: staged.durationSeconds,
+      preserveExactAudio: cueStartSeconds ? true : undefined,
+      cueStartSeconds,
+      sourceBytes: cueStartSeconds ? staged.sourceBytes : undefined,
+      sourceMimeType: cueStartSeconds ? staged.sourceMimeType : undefined,
     });
+  }
+  const exactCueCount = hydrated.reduce(
+    (total, reference) => total + (reference.cueStartSeconds?.length ?? 0),
+    0,
+  );
+  if (exactCueCount > MAX_EXACT_AUDIO_CUES) {
+    throw new HttpError(
+      `A scene can contain at most ${MAX_EXACT_AUDIO_CUES} exact audio cues.`,
+    );
   }
   return validateSeedanceMediaReferences(hydrated);
 }
 
 function referenceRoleInstruction(reference: GenerationMediaReference) {
   const role = reference.role.toLowerCase().replace(/[_-]+/g, " ");
+  if (role.includes("dialogue")) {
+    return reference.preserveExactAudio === true
+      ? "Treat it as a verbatim locked dialogue performance: animate the named speaker's mouth, expression, and timing to this exact recording; never paraphrase, translate, recast, merge, or invent words."
+      : "Treat it as dialogue performance guidance: synthesize intelligible speech in the requested language while matching the named speaker, wording, emotion, cadence, and timing as closely as possible.";
+  }
+  if (role.includes("music")) {
+    return reference.preserveExactAudio === true
+      ? "Treat it as the exact music cue for post-production: align the scene's rhythm to it without composing a replacement."
+      : "Treat it as generative music guidance: follow its rhythm, instrumentation, mood, and structure while creating the scene soundtrack.";
+  }
+  if (role.includes("sound effect")) {
+    return reference.preserveExactAudio === true
+      ? "Treat it as the exact sound-effect cue for post-production: synchronize the visible cause and reaction to its timing."
+      : "Treat it as generative sound-effect guidance: match its sonic identity and synchronize the visible cause and reaction.";
+  }
+  if (role.includes("voice")) {
+    return "Treat it only as voice and timbre guidance for the named character; do not use its audition wording as scene dialogue.";
+  }
   if (role.includes("character") || role.includes("identity")) {
     return "Treat it as an identity reference: preserve the character's face, body, costume, and defining visual traits.";
   }
@@ -1041,7 +1425,15 @@ export function composeSeedanceMediaReferenceInstructions(
       }
       remainingDescriptions -= 1;
     }
-    return `${label} (media_urls item ${mediaUrlIndex + 1}, “${reference.name}”): ${referenceRoleInstruction(reference)}${description}`;
+    const exactCueStarts = reference.preserveExactAudio === true
+      ? (reference.cueStartSeconds ?? []).filter((seconds) => Number.isFinite(seconds))
+      : [];
+    const exactCueInstruction = exactCueStarts.length
+      ? ` Exact scene cue start${exactCueStarts.length === 1 ? "" : "s"}: ${exactCueStarts
+          .map((seconds) => `${seconds.toFixed(3)}s`)
+          .join(", ")}. Begin the corresponding visible action and lip-sync precisely at ${exactCueStarts.length === 1 ? "this time" : "these times"}.`
+      : "";
+    return `${label} (media_urls item ${mediaUrlIndex + 1}, “${reference.name}”): ${referenceRoleInstruction(reference)}${exactCueInstruction}${description}`;
   });
   return [
     "Seedance media references, listed in the exact same order as media_urls:",
@@ -1132,6 +1524,10 @@ export function composeSeedancePrompt(
 ) {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
+  const hasExactAudioReferences = request.mediaReferences?.some(
+    (reference) => reference.preserveExactAudio === true,
+  ) ?? false;
+  const exactAudioMode = request.audioMode === "exact" || hasExactAudioReferences;
   const language = request.languageCode === "he" ? "Hebrew (Israel)" : "English";
   const assemblePrompt = (mediaReferenceInstructions: string | undefined) =>
     [
@@ -1142,10 +1538,19 @@ export function composeSeedancePrompt(
         ? `Project references and continuity notes:\n${references.join("\n\n")}`
         : undefined,
       mediaReferenceInstructions,
-      `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
+      exactAudioMode
+        ? hasExactAudioReferences
+          ? "Exact audio post-production: generate silent visuals and animate every named speaker, action, and mouth movement to the timing of the corresponding exact audio reference. Show Maker will place those original recordings into the final soundtrack. Do not invent extra dialogue, singing, vocalizations, or unrelated mouth movements."
+          : "Exact audio post-production: generate silent visuals with no synthesized soundtrack. Show Maker will add any final soundtrack separately. Do not invent dialogue, singing, vocalizations, or unrelated mouth movements."
+        : undefined,
+      exactAudioMode
+        ? `Dialogue and lip-sync language: ${language}. Animate the supplied wording and recordings as natural ${language}, but synthesize no replacement speech or pseudo-language.`
+        : `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
       `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
       "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
-      "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
+      exactAudioMode
+        ? "Use stable faces, consistent character identity, natural motion, coherent anatomy, and cinematic detail. Return clean silent picture for Show Maker's exact soundtrack. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested."
+        : "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
       request.allowMusic === true ? undefined : NO_BACKGROUND_MUSIC_INSTRUCTION,
     ]
       .filter(Boolean)
@@ -1182,6 +1587,16 @@ export function buildSeedanceVideoPayload(
   optionIndex: number,
 ): SeedanceVideoPayload {
   const mediaReferences = validateSeedanceMediaReferences(request.mediaReferences);
+  if (
+    request.allowMusic !== true &&
+    mediaReferences.some((reference) =>
+      reference.role.toLowerCase().replace(/[_-]+/g, " ").includes("music")
+    )
+  ) {
+    throw new HttpError(
+      "This scene references music while Allow music is off. Enable Allow music or remove the music reference.",
+    );
+  }
   return {
     mode: mediaReferences.length ? "media-to-video" : "text-to-video",
     channel: seedanceReferenceChannel(request.seedanceChannel),
@@ -1192,7 +1607,10 @@ export function buildSeedanceVideoPayload(
     aspect_ratio: seedanceAspectRatio(request.canvas),
     duration: seedanceDuration(request.durationSeconds),
     resolution: seedanceResolution(request.canvas),
-    generate_audio: true,
+    generate_audio: !(
+      request.audioMode === "exact" ||
+      mediaReferences.some((reference) => reference.preserveExactAudio === true)
+    ),
   };
 }
 
@@ -2780,6 +3198,40 @@ function seedanceIdempotencyKey(request: GenerationRequest, optionIndex: number)
   return `show-maker-${safeSource || randomBytes(16).toString("hex")}-${optionIndex + 1}`;
 }
 
+function exactAudioOverlaysForRequest(
+  request: GenerationRequest,
+  durationSeconds: number,
+) {
+  const overlays: ExactAudioOverlay[] = [];
+  for (const reference of request.mediaReferences ?? []) {
+    if (reference.preserveExactAudio !== true) continue;
+    if (
+      reference.mediaKind !== "audio" ||
+      !Buffer.isBuffer(reference.sourceBytes) ||
+      !reference.sourceBytes.byteLength ||
+      !reference.sourceMimeType
+    ) {
+      throw new HttpError(
+        `Reference ${reference.name || "audio"} no longer has its trusted original recording. Upload it again.`,
+      );
+    }
+    const cues = reference.cueStartSeconds ?? [];
+    if (!cues.length) {
+      throw new HttpError(
+        `Reference ${reference.name || "audio"} has no exact soundtrack cue time.`,
+      );
+    }
+    for (const startSeconds of cues) {
+      overlays.push({
+        bytes: reference.sourceBytes,
+        mimeType: reference.sourceMimeType,
+        startSeconds,
+      });
+    }
+  }
+  return normalizedExactAudioOverlays(overlays, durationSeconds);
+}
+
 export async function generateSeedanceOption(
   environment: ProviderEnvironment,
   request: GenerationRequest,
@@ -2791,6 +3243,17 @@ export async function generateSeedanceOption(
     throw new HttpError("Seedance key was not found in Show Maker's local .env file.", 503);
   }
   const payload = buildSeedanceVideoPayload(request, optionIndex);
+  const durationSeconds = Number(payload.duration);
+  const hasExactAudioReferences = request.mediaReferences?.some(
+    (reference) => reference.preserveExactAudio === true,
+  ) ?? false;
+  const exactAudioOverlays = hasExactAudioReferences
+    ? exactAudioOverlaysForRequest(request, durationSeconds)
+    : [];
+  if (exactAudioOverlays.length) {
+    // Decode and run the full audio graph before starting a paid Seedance task.
+    await preflightExactAudioMix(exactAudioOverlays, durationSeconds);
+  }
   const response = await fetchSeedance(`${SEEDANCE_API_BASE}/video/seedance25`, {
     method: "POST",
     headers: {
@@ -2813,11 +3276,21 @@ export async function generateSeedanceOption(
     () => downloadSeedanceVideo(task.output?.video_url ?? "", signal, resolveHost),
     signal,
   );
+  const finalVideo = exactAudioOverlays.length
+    ? {
+        dataBase64: (await mixExactAudioIntoSeedanceVideo(
+          Buffer.from(video.dataBase64, "base64"),
+          exactAudioOverlays,
+          durationSeconds,
+        )).toString("base64"),
+        mimeType: "video/mp4",
+      }
+    : video;
   return {
-    ...video,
+    ...finalVideo,
     provider: "seedance",
     model: task.model?.trim() || submitted.model?.trim() || SEEDANCE_MODEL,
-    durationSeconds: Number(payload.duration),
+    durationSeconds,
   };
 }
 
@@ -3008,6 +3481,8 @@ async function stageMediaReference(
       mediaKind,
       mimeType,
       durationSeconds,
+      mediaKind === "audio" ? sourceBytes : undefined,
+      mediaKind === "audio" ? sourceMimeType : undefined,
     );
     return {
       stagingId: staged.stagingId,
@@ -3045,6 +3520,8 @@ async function stageMediaReference(
     mediaKind,
     mimeType,
     durationSeconds,
+    sourceBytes: mediaKind === "audio" ? sourceBytes : undefined,
+    sourceMimeType: mediaKind === "audio" ? sourceMimeType : undefined,
     runtime,
   });
   return {
@@ -3135,6 +3612,8 @@ async function resolveS3StagedMedia(
     mediaKind: record.mediaKind,
     mediaUrl: assertHttpsMediaUrl(mediaUrl),
     durationSeconds: record.durationSeconds,
+    sourceBytes: record.sourceBytes,
+    sourceMimeType: record.sourceMimeType,
   };
 }
 
@@ -3329,6 +3808,9 @@ export function providerBridgePlugin(): Plugin {
                     ? localMediaServer.resolve(stagingId, tunnelLease.publicUrl)
                     : undefined;
                 },
+                body.purpose === "scene-video"
+                  ? Number(seedanceDuration(body.durationSeconds))
+                  : undefined,
               );
               if (localReferenceIds.size > 0) {
                 try {

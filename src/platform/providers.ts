@@ -47,6 +47,10 @@ export interface ProviderMediaReference {
   mediaKind: "image" | "audio" | "video";
   role: GenerationMediaReferenceRole;
   description?: string;
+  /** Preserve this selected audio asset in the returned video instead of regenerating it. */
+  preserveExactAudio?: boolean;
+  /** One staged audio asset may be reused at multiple points in the scene. */
+  cueStartSeconds?: number[];
 }
 
 export interface ProviderGenerationRequest {
@@ -63,6 +67,7 @@ export interface ProviderGenerationRequest {
   canvas: { width: number; height: number };
   durationSeconds?: number;
   allowMusic?: boolean;
+  audioMode?: "exact" | "native";
   voiceId?: string;
   speechText?: string;
   direction?: string;

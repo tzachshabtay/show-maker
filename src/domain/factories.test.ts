@@ -48,11 +48,12 @@ describe("domain factories", () => {
     expect(character.notes).toEqual({ text: "", referenceIds: [] });
   });
 
-  it("creates scenes in direct mode with music disabled by default", () => {
+  it("creates scenes in direct mode with exact audio and music disabled by default", () => {
     const scene = createEntity("scenes", 1);
     expect(scene.kind).toBe("scene");
     if (scene.kind !== "scene") throw new Error("Expected a scene");
     expect(scene.allowMusic).toBe(false);
+    expect(scene.audioMode).toBe("exact");
     expect(scene.generationMode).toBe("direct");
     expect(scene.storyboard).toEqual([]);
   });

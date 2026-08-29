@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import type {
+  DialogueLine,
   GenerationBatch,
   GeneratorSlot,
   MediaCandidate,
@@ -12,6 +13,7 @@ import type {
 import { createId, nowIso } from "../domain/factories";
 import { generationOptionCount } from "../domain/generationDefaults";
 import {
+  findCharacter,
   findGenerationContext,
   findGeneratorSlot,
   resolvePromptReference,
@@ -271,6 +273,227 @@ function selectedReferenceDescription(
   );
 }
 
+interface DialogueReference {
+  line: DialogueLine;
+  characterName: string;
+}
+
+interface SelectedDialogueReference extends DialogueReference {
+  spokenText: string;
+  direction: string;
+}
+
+function dialogueReferenceForId(
+  show: ShowProject,
+  referenceId: string,
+): DialogueReference | undefined {
+  const rawId = referenceId.replace(/^(?:slot:|text:)/u, "");
+  for (const library of [show.common, ...show.episodes.map((episode) => episode.library)]) {
+    for (const scene of library.scenes) {
+      const line = scene.dialogueLines.find(
+        (candidate) => candidate.id === rawId || candidate.generator.id === rawId,
+      );
+      if (!line) continue;
+      return {
+        line,
+        characterName: findCharacter(show, line.characterId)?.name ?? "Unassigned character",
+      };
+    }
+  }
+  return undefined;
+}
+
+function selectedDialogueReferenceForSlot(
+  show: ShowProject,
+  slot: GeneratorSlot,
+): SelectedDialogueReference | undefined {
+  const current = dialogueReferenceForId(show, `slot:${slot.id}`);
+  if (!current) return undefined;
+  const snapshot = selectedCandidate(slot)?.snapshot;
+  const legacyDialogueDelimiter = "\n\nDirector notes:";
+  const legacyDialogueDelimiterIndex = snapshot?.prompt.indexOf(
+    legacyDialogueDelimiter,
+  ) ?? -1;
+  const legacySpokenText = snapshot
+    ? (legacyDialogueDelimiterIndex >= 0
+        ? snapshot.prompt.slice(0, legacyDialogueDelimiterIndex)
+        : snapshot.prompt).trim()
+    : undefined;
+  const legacyDirection = snapshot && legacyDialogueDelimiterIndex >= 0
+    ? snapshot.prompt
+        .slice(legacyDialogueDelimiterIndex + legacyDialogueDelimiter.length)
+        .trim()
+    : undefined;
+  const lockedCharacter = snapshot?.dialogueCharacterId
+    ? findCharacter(show, snapshot.dialogueCharacterId)
+    : undefined;
+  return {
+    line: current.line,
+    characterName:
+      lockedCharacter?.name ??
+      snapshot?.dialogueCharacterName?.trim() ??
+      current.characterName,
+    spokenText:
+      snapshot?.dialogueSpokenText?.trim() ??
+      legacySpokenText ??
+      current.line.spokenText.text.trim(),
+    direction:
+      snapshot?.dialogueDirection?.trim() ??
+      legacyDirection ??
+      current.line.directorNotes.text.trim(),
+  };
+}
+
+function referencedSlotForId(
+  show: ShowProject,
+  referenceId: string,
+) {
+  if (referenceId.startsWith("slot:")) {
+    return findGeneratorSlot(show, referenceId.slice(5));
+  }
+  return dialogueReferenceForId(show, referenceId)?.line.generator;
+}
+
+function orderedReferencedSlots(
+  show: ShowProject,
+  prompt: PromptValue,
+  referenceOptions: ReferenceOption[],
+) {
+  const occurrences = promptReferenceOccurrences(prompt, referenceOptions);
+  const ids = occurrences.map((occurrence) => occurrence.attachment.id);
+  const represented = new Set(ids);
+  for (const referenceId of prompt.referenceIds) {
+    if (!represented.has(referenceId)) ids.push(referenceId);
+  }
+  return ids
+    .map((referenceId) => referencedSlotForId(show, referenceId))
+    .filter((slot): slot is GeneratorSlot => Boolean(slot));
+}
+
+function exactAudioRole(role: ProviderMediaReference["role"]) {
+  return role === "dialogue" || role === "music" || role === "sound-effect";
+}
+
+export function exactAudioCueStarts(
+  show: ShowProject,
+  sceneSlot: GeneratorSlot,
+  prompt: PromptValue,
+  referenceOptions: ReferenceOption[],
+) {
+  const context = findGenerationContext(show, sceneSlot.id);
+  const cues = new Map<string, number[]>();
+  if (sceneSlot.purpose !== "scene-video" || context?.audioMode === "native") {
+    return cues;
+  }
+  const sceneDuration = context?.durationSeconds ?? 0;
+  const addCue = (slot: GeneratorSlot, startSeconds: number) => {
+    if (!Number.isFinite(startSeconds) || startSeconds < 0 || sceneDuration <= 0) {
+      return undefined;
+    }
+    const bounded = Math.min(startSeconds, Math.max(0, sceneDuration - 0.001));
+    const rounded = Math.round(bounded * 1000) / 1000;
+    const existing = cues.get(slot.id) ?? [];
+    if (!existing.includes(rounded)) cues.set(slot.id, [...existing, rounded]);
+    return rounded;
+  };
+  const explicitDialogueCue = (slot: GeneratorSlot) => {
+    const cue = context?.dialogueLines?.find(
+      (line) => line.generator.id === slot.id,
+    )?.cueStartSeconds;
+    return Number.isFinite(cue) ? cue as number : undefined;
+  };
+  const explicitCueApplied = new Set<string>();
+
+  let beatStart = 0;
+  for (const beat of context?.storyboard ?? []) {
+    const exactEntries = orderedReferencedSlots(show, beat.prompt, referenceOptions)
+      .map((referencedSlot) => ({
+        referencedSlot,
+        role: mediaReferenceRole(sceneSlot, referencedSlot, false),
+      }))
+      .filter(({ role }) => exactAudioRole(role));
+    for (const { referencedSlot, role } of exactEntries) {
+      if (role === "music") addCue(referencedSlot, beatStart);
+    }
+    const timedEntries = exactEntries.filter(({ role }) => role !== "music");
+    const spacing = beat.durationSeconds / Math.max(1, timedEntries.length);
+    let previousStart = beatStart;
+    timedEntries.forEach(({ referencedSlot }, index) => {
+      const explicit = explicitDialogueCue(referencedSlot);
+      if (explicit !== undefined && !explicitCueApplied.has(referencedSlot.id)) {
+        addCue(referencedSlot, explicit);
+        explicitCueApplied.add(referencedSlot.id);
+        previousStart = Math.max(previousStart, explicit);
+        return;
+      }
+      previousStart = addCue(
+        referencedSlot,
+        Math.max(
+          beatStart + index * spacing,
+          index === 0 ? beatStart : previousStart + 0.001,
+        ),
+      ) ?? previousStart;
+    });
+    beatStart += beat.durationSeconds;
+  }
+
+  const fallbackEntries = orderedReferencedSlots(show, prompt, referenceOptions)
+    .map((referencedSlot) => ({
+      referencedSlot,
+      role: mediaReferenceRole(sceneSlot, referencedSlot, false),
+    }))
+    .filter(({ role }) => exactAudioRole(role));
+  const storyboardSlotIds = new Set(cues.keys());
+  const directEntries = fallbackEntries.filter(
+    ({ referencedSlot }) => !storyboardSlotIds.has(referencedSlot.id),
+  );
+  for (const { referencedSlot, role } of directEntries) {
+    if (role === "music") addCue(referencedSlot, 0);
+  }
+  const timedDirectEntries = directEntries.filter(({ role }) => role !== "music");
+  const fallbackSpacing = sceneDuration / Math.max(1, timedDirectEntries.length);
+  let previousStart = 0;
+  timedDirectEntries.forEach(({ referencedSlot }, index) => {
+    const explicit = explicitDialogueCue(referencedSlot);
+    if (explicit !== undefined && !explicitCueApplied.has(referencedSlot.id)) {
+      addCue(referencedSlot, explicit);
+      explicitCueApplied.add(referencedSlot.id);
+      previousStart = Math.max(previousStart, explicit);
+      return;
+    }
+    previousStart = addCue(
+      referencedSlot,
+      Math.max(index * fallbackSpacing, index === 0 ? 0 : previousStart + 0.001),
+    ) ?? previousStart;
+  });
+  return cues;
+}
+
+export function scenePromptWithExactDialogue(
+  show: ShowProject,
+  prompt: PromptValue,
+  referenceOptions: ReferenceOption[],
+  preserveExactAudio = true,
+) {
+  let result = prompt.text;
+  const occurrences = promptReferenceOccurrences(prompt, referenceOptions);
+  for (const occurrence of [...occurrences].sort((left, right) => right.start - left.start)) {
+    const dialogueSlot = referencedSlotForId(show, occurrence.attachment.id);
+    const dialogue = dialogueSlot
+      ? selectedDialogueReferenceForSlot(show, dialogueSlot)
+      : undefined;
+    const spokenText = dialogue?.spokenText.replace(/\s+/gu, " ");
+    const replacement = dialogue && spokenText
+      ? `[${preserveExactAudio ? "Exact" : "Requested"} dialogue — ${dialogue.characterName}: “${spokenText}”]`
+      : "";
+    result = `${result.slice(0, occurrence.start)}${replacement}${result.slice(occurrence.end)}`;
+  }
+  return result
+    .replace(/[ \t]{2,}/gu, " ")
+    .replace(/[ \t]+([.,!?;:…)}\]،؟])/gu, "$1")
+    .trim();
+}
+
 export function seedanceReferenceDescription(
   referencedSlot: GeneratorSlot,
   candidate: MediaCandidate,
@@ -291,6 +514,7 @@ async function resolveSeedanceReferenceSources(
 ): Promise<SeedanceReferenceSource[]> {
   if (slot.purpose !== "scene-video") return [];
   const context = findGenerationContext(show, slot.id);
+  const cueStarts = exactAudioCueStarts(show, slot, prompt, referenceOptions);
   const references: SeedanceReferenceSource[] = [];
   const usedBlobIds = new Set<string>();
 
@@ -302,7 +526,11 @@ async function resolveSeedanceReferenceSources(
     const option = referenceOptions.find(
       (reference) => reference.id === `slot:${referencedSlot.id}`,
     );
-    const name = option?.label ?? candidate?.fileName ?? candidate?.label ?? "Media reference";
+    const dialogue = selectedDialogueReferenceForSlot(show, referencedSlot);
+    const sentence = dialogue?.spokenText.replace(/\s+/gu, " ");
+    const name = dialogue && sentence
+      ? `${dialogue.characterName} — ${sentence}`
+      : option?.label ?? candidate?.fileName ?? candidate?.label ?? "Media reference";
     if (!candidate?.blobId) {
       throw new Error(`${name} is selected but its local media file is unavailable.`);
     }
@@ -315,18 +543,53 @@ async function resolveSeedanceReferenceSources(
     if (!mediaKind) {
       throw new Error(`${name} is not an image, audio clip, or video supported by Seedance 2.5.`);
     }
+    const role = mediaReferenceRole(slot, referencedSlot, implicit);
+    if (role === "music" && context?.allowMusic !== true) {
+      throw new Error(
+        `${name} is a music reference, but Allow music is off. Enable Allow music or remove that reference.`,
+      );
+    }
+    const exactCueStarts = cueStarts.get(referencedSlot.id);
+    const preserveExactAudio =
+      mediaKind === "audio" &&
+      context?.audioMode !== "native" &&
+      exactAudioRole(role) &&
+      Boolean(exactCueStarts?.length);
+    const description = dialogue && sentence
+      ? compactReferenceDescription(
+          preserveExactAudio
+            ? [
+                `Verbatim selected performance by ${dialogue.characterName}: “${sentence}”.`,
+                dialogue.direction
+                  ? `Director notes: ${dialogue.direction}.`
+                  : undefined,
+                "Match mouth movement and timing to this recording. Do not paraphrase, translate, recast, or invent speech.",
+              ].filter(Boolean).join(" ")
+            : [
+                `Requested dialogue by ${dialogue.characterName}: “${sentence}”.`,
+                dialogue.direction
+                  ? `Director notes: ${dialogue.direction}.`
+                  : undefined,
+                "Use the selected take as generative speaker, emotion, cadence, and timing guidance.",
+              ].filter(Boolean).join(" "),
+          MAX_SEEDANCE_REFERENCE_DESCRIPTION_LENGTH,
+        )
+      : seedanceReferenceDescription(
+          referencedSlot,
+          candidate,
+          implicit,
+          referenceOptions,
+        );
     references.push({
       blob,
       blobId: candidate.blobId,
       name,
       mediaKind,
-      role: mediaReferenceRole(slot, referencedSlot, implicit),
-      description: seedanceReferenceDescription(
-        referencedSlot,
-        candidate,
-        implicit,
-        referenceOptions,
-      ),
+      role,
+      description,
+      ...(preserveExactAudio
+        ? { preserveExactAudio: true, cueStartSeconds: exactCueStarts }
+        : {}),
     });
     usedBlobIds.add(candidate.blobId);
   };
@@ -338,8 +601,7 @@ async function resolveSeedanceReferenceSources(
     ...show.config.stylePrompt.referenceIds,
     ...prompt.referenceIds,
   ]) {
-    if (!referenceId.startsWith("slot:")) continue;
-    const referencedSlot = findGeneratorSlot(show, referenceId.slice(5));
+    const referencedSlot = referencedSlotForId(show, referenceId);
     if (referencedSlot) await addSlotReference(referencedSlot, false);
   }
 
@@ -486,7 +748,18 @@ export function useGenerationActions(showId: string) {
         optionCount,
         seedanceChannel: seedanceChannelForShow(currentShow),
         ...(currentSlot.purpose === "scene-video"
-          ? { allowMusic: context?.allowMusic === true }
+          ? {
+              allowMusic: context?.allowMusic === true,
+              audioMode: context?.audioMode ?? "exact",
+            }
+          : {}),
+        ...(currentSlot.purpose === "dialogue-audio" && context?.dialogue
+          ? {
+              dialogueCharacterId: context.dialogue.character?.id,
+              dialogueCharacterName: context.dialogue.character?.name,
+              dialogueSpokenText: context.dialogue.spokenText,
+              dialogueDirection: context.dialogue.direction,
+            }
           : {}),
         configRevision: currentShow.config.revision,
         capturedAt: timestamp,
@@ -548,12 +821,19 @@ export function useGenerationActions(showId: string) {
             mediaKind: source.mediaKind,
             role: source.role,
             description: source.description,
+            preserveExactAudio: source.preserveExactAudio,
+            cueStartSeconds: source.cueStartSeconds,
           });
         }
         const providerRequest = {
           purpose: currentSlot.purpose,
           prompt: currentSlot.purpose === "scene-video"
-            ? stripAttachedReferenceTokens(prompt, referenceOptions)
+            ? scenePromptWithExactDialogue(
+                currentShow,
+                prompt,
+                referenceOptions,
+                context?.audioMode !== "native",
+              )
             : prompt.text,
           stylePrompt: currentSlot.purpose === "scene-video"
             ? stripAttachedReferenceTokens(currentShow.config.stylePrompt, referenceOptions)
@@ -587,6 +867,9 @@ export function useGenerationActions(showId: string) {
           durationSeconds: context?.durationSeconds,
           allowMusic: currentSlot.purpose === "scene-video"
             ? context?.allowMusic === true
+            : undefined,
+          audioMode: currentSlot.purpose === "scene-video"
+            ? context?.audioMode ?? "exact"
             : undefined,
           voiceId: voiceCandidate?.provider?.voiceId,
           speechText: context?.dialogue?.spokenText,
@@ -789,9 +1072,30 @@ export function useGenerationActions(showId: string) {
 
   const upload = useCallback(
     async (slotId: string, file: File) => {
+      const currentShow = document.shows.find((show) => show.id === showId);
+      const currentSlot = currentShow ? findGeneratorSlot(currentShow, slotId) : undefined;
+      if (!currentShow || !currentSlot) return;
+      const context = findGenerationContext(currentShow, slotId);
       const blobId = createId("blob");
       await saveMediaBlob(blobId, file);
       const timestamp = nowIso();
+      const dialogueSnapshot = currentSlot.purpose === "dialogue-audio" && context?.dialogue
+        ? {
+            prompt: `${context.dialogue.spokenText}\n\nDirector notes: ${context.dialogue.direction}`,
+            referenceIds: [],
+            stylePrompt: currentShow.config.stylePrompt.text,
+            styleReferenceIds: currentShow.config.styleReferences.map(
+              (reference) => reference.id,
+            ),
+            languageCode: currentShow.config.language?.code ?? "en" as const,
+            dialogueCharacterId: context.dialogue.character?.id,
+            dialogueCharacterName: context.dialogue.character?.name,
+            dialogueSpokenText: context.dialogue.spokenText,
+            dialogueDirection: context.dialogue.direction,
+            configRevision: currentShow.config.revision,
+            capturedAt: timestamp,
+          }
+        : undefined;
       mutate(
         (draft) => {
           const show = draft.shows.find((candidate) => candidate.id === showId);
@@ -817,6 +1121,7 @@ export function useGenerationActions(showId: string) {
                 fileName: file.name,
                 mimeType: file.type,
                 byteLength: file.size,
+                snapshot: dialogueSnapshot,
               },
             ],
           });
@@ -827,7 +1132,7 @@ export function useGenerationActions(showId: string) {
         { label: `Upload ${file.name}` },
       );
     },
-    [mutate, showId],
+    [document.shows, mutate, showId],
   );
 
   return { generate, select, upload };

@@ -1170,6 +1170,16 @@ select:focus {
 .scene-music-toggle span { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .scene-music-toggle strong { color: var(--text-2); font-size: 10px; line-height: 1.2; }
 .scene-music-toggle small { color: var(--faint); font-size: 8px; line-height: 1.35; }
+.scene-audio-mode-picker { display: flex; flex-direction: column; gap: 6px; }
+.scene-audio-mode-picker > button { display: grid; width: 100%; min-height: 64px; padding: 8px 9px; grid-template-columns: 13px minmax(0, 1fr); align-items: start; gap: 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--muted); cursor: pointer; text-align: start; transition: border-color 150ms ease, background 150ms ease, color 150ms ease; }
+.scene-audio-mode-picker > button:hover { border-color: #3a4143; background: var(--surface-2); }
+.scene-audio-mode-picker > button.is-active { border-color: rgba(241,166,90,.42); background: var(--accent-soft); color: var(--text-2); }
+.scene-audio-mode-picker__marker { width: 11px; height: 11px; margin-top: 1px; border: 1px solid var(--faint); border-radius: 50%; box-shadow: inset 0 0 0 3px transparent; }
+.scene-audio-mode-picker > button.is-active .scene-audio-mode-picker__marker { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 2px #1d1a16; }
+.scene-audio-mode-picker > button > span:last-child { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.scene-audio-mode-picker strong { font-size: 9px; line-height: 1.25; }
+.scene-audio-mode-picker small { color: var(--faint); font-size: 7px; line-height: 1.4; }
+.scene-audio-mode-picker > button.is-active small { color: var(--muted); }
 
 .scene-workflow-section { margin-top: 20px; }
 .scene-workflow-section__heading { margin-bottom: 10px; }
@@ -1226,6 +1236,7 @@ select:focus {
 .dialogue-card__header strong { font-size: 10px; }
 .dialogue-card__header small { color: var(--faint); font-size: 8px; }
 .dialogue-card__fields { display: grid; padding: 14px; grid-template-columns: 180px 1fr 1fr; align-items: start; gap: 12px; }
+.dialogue-card__setup { display: flex; min-width: 0; flex-direction: column; gap: 12px; }
 .dialogue-card .generator-card { margin: 0 14px 14px; }
 
 /* Episodes */
@@ -1336,6 +1347,8 @@ select:focus {
   .dialogue-card__fields .prompt-field:last-child { grid-column: 2; }
   .prompt-with-duration { grid-template-columns: 1fr; }
   .scene-generation-controls { display: grid; grid-template-columns: 125px minmax(0, 1fr); align-items: start; }
+  .scene-generation-controls > .field:last-child { grid-column: 1 / -1; }
+  .scene-audio-mode-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .storyboard-beat__fields { grid-template-columns: 115px minmax(0, 1fr); }
   .app-topbar__center { display: none; }
   .app-topbar { grid-template-columns: 1fr 1fr; }
