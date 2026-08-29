@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createEntity, createEpisode, createShow } from "../domain/factories";
 import type {
   AppDocument,
+  Scene,
   ShowConfig,
   WorkspaceHistory,
 } from "../domain/model";
@@ -13,6 +14,14 @@ function legacyDocument(showId: string, name: string): AppDocument {
   delete (show.config as Partial<ShowConfig>).language;
   delete (show.config as Partial<ShowConfig>).generationDefaults;
   delete (show.config as Partial<ShowConfig>).seedance;
+  const commonScene = createEntity("scenes", 1) as Scene;
+  delete (commonScene as Partial<Scene>).allowMusic;
+  show.common.scenes.push(commonScene);
+  const episode = createEpisode("Pilot", 1);
+  const episodeScene = createEntity("scenes", 1) as Scene;
+  delete (episodeScene as Partial<Scene>).allowMusic;
+  episode.library.scenes.push(episodeScene);
+  show.episodes.push(episode);
   return {
     schemaVersion: 1,
     shows: [show],
@@ -20,7 +29,7 @@ function legacyDocument(showId: string, name: string): AppDocument {
 }
 
 describe("workspace schema migration", () => {
-  it("upgrades every history lane to v3 and adds missing show defaults without changing show IDs", () => {
+  it("upgrades every history lane and adds missing show and scene defaults without changing show IDs", () => {
     const history: WorkspaceHistory = {
       past: [
         {
@@ -65,6 +74,8 @@ describe("workspace schema migration", () => {
       expect(document?.shows[0]?.config.seedance).toEqual({
         referenceChannel: "standard",
       });
+      expect(document?.shows[0]?.common.scenes[0]?.allowMusic).toBe(false);
+      expect(document?.shows[0]?.episodes[0]?.library.scenes[0]?.allowMusic).toBe(false);
     });
   });
 
@@ -73,6 +84,9 @@ describe("workspace schema migration", () => {
     validShow.config.revision = 8;
     validShow.config.generationDefaults = { images: 1, sounds: 2, videos: 3 };
     validShow.config.seedance.referenceChannel = "real";
+    const musicScene = createEntity("scenes", 1) as Scene;
+    musicScene.allowMusic = true;
+    validShow.common.scenes.push(musicScene);
     const invalidShow = createShow("Invalid counts");
     invalidShow.config.revision = 5;
     invalidShow.config.generationDefaults = {
@@ -101,6 +115,7 @@ describe("workspace schema migration", () => {
     });
     expect(migrated.present.shows[0]?.config.seedance.referenceChannel).toBe("real");
     expect(migrated.present.shows[0]?.config.revision).toBe(8);
+    expect(migrated.present.shows[0]?.common.scenes[0]?.allowMusic).toBe(true);
     expect(migrated.present.shows[1]?.config.generationDefaults).toEqual({
       images: 3,
       sounds: 2,

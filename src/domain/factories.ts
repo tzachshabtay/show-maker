@@ -223,6 +223,7 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
     name: `Scene ${index}`,
     prompt: emptyPrompt(),
     durationSeconds: 8,
+    allowMusic: false,
     generator: createGeneratorSlot("scene-video", "video"),
     dialogueLines: [],
   };

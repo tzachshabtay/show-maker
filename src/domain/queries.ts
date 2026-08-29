@@ -11,6 +11,7 @@ import type {
 export interface GenerationContext {
   ownerName: string;
   durationSeconds?: number;
+  allowMusic?: boolean;
   implicitReferenceSlots: GeneratorSlot[];
   dialogue?: {
     spokenText: string;
@@ -99,6 +100,7 @@ export function findGenerationContext(
         return {
           ownerName: scene.name,
           durationSeconds: scene.durationSeconds,
+          allowMusic: scene.allowMusic === true,
           implicitReferenceSlots: [],
         };
       }

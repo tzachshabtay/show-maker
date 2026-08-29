@@ -1151,11 +1151,18 @@ select:focus {
 .nested-editor__name { display: grid; grid-template-columns: 1fr 34px; align-items: end; gap: 7px; margin-bottom: 13px; }
 .nested-editor .duration-field { max-width: 170px; margin-bottom: 13px; }
 
-.prompt-with-duration { display: grid; grid-template-columns: minmax(0, 1fr) 125px; align-items: start; gap: 14px; }
+.prompt-with-duration { display: grid; grid-template-columns: minmax(0, 1fr) 180px; align-items: start; gap: 14px; }
+.scene-generation-controls { display: flex; min-width: 0; flex-direction: column; gap: 12px; }
 .duration-field { min-width: 0; }
 .duration-input { position: relative; }
 .duration-input > svg { position: absolute; z-index: 1; top: 13px; left: 10px; color: var(--faint); }
 .duration-input .text-input { padding-left: 32px; }
+.scene-music-toggle { display: flex; width: 100%; min-height: 48px; align-items: flex-start; gap: 9px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); cursor: pointer; }
+.scene-music-toggle:hover { border-color: #3a4143; }
+.scene-music-toggle input { width: 15px; height: 15px; margin: 1px 0 0; flex: 0 0 auto; accent-color: var(--accent); cursor: pointer; }
+.scene-music-toggle span { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.scene-music-toggle strong { color: var(--text-2); font-size: 10px; line-height: 1.2; }
+.scene-music-toggle small { color: var(--faint); font-size: 8px; line-height: 1.35; }
 
 .dialogue-list { display: flex; flex-direction: column; gap: 12px; }
 .dialogue-card { overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
@@ -1273,6 +1280,8 @@ select:focus {
   .style-reference-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .dialogue-card__fields { grid-template-columns: 150px 1fr; }
   .dialogue-card__fields .prompt-field:last-child { grid-column: 2; }
+  .prompt-with-duration { grid-template-columns: 1fr; }
+  .scene-generation-controls { display: grid; grid-template-columns: 125px minmax(0, 1fr); align-items: start; }
   .app-topbar__center { display: none; }
   .app-topbar { grid-template-columns: 1fr 1fr; }
 }

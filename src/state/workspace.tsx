@@ -132,6 +132,9 @@ export function migrateWorkspaceHistory(history: WorkspaceHistory): WorkspaceHis
               character.notes.text,
             );
           }
+          for (const scene of library.scenes) {
+            scene.allowMusic = scene.allowMusic === true;
+          }
         }
       }
     });

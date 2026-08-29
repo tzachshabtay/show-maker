@@ -688,21 +688,43 @@ export function SceneEditor({
             )
           }
         />
-        <Field label="Duration" hint="Seconds" className="duration-field">
-          <div className="duration-input"><Clock3 size={15} /><TextInput
-            type="number"
-            min={4}
-            max={30}
-            value={entity.durationSeconds}
-            onChange={(event) =>
-              update(
-                (draft) => void (draft.durationSeconds = Math.min(30, Math.max(4, Math.round(Number(event.target.value))))),
-                "Change scene duration",
-                `scene:${entity.id}:duration`,
-              )
-            }
-          /></div>
-        </Field>
+        <div className="scene-generation-controls">
+          <Field label="Duration" hint="Seconds" className="duration-field">
+            <div className="duration-input"><Clock3 size={15} /><TextInput
+              type="number"
+              min={4}
+              max={30}
+              value={entity.durationSeconds}
+              onChange={(event) =>
+                update(
+                  (draft) => void (draft.durationSeconds = Math.min(30, Math.max(4, Math.round(Number(event.target.value))))),
+                  "Change scene duration",
+                  `scene:${entity.id}:duration`,
+                )
+              }
+            /></div>
+          </Field>
+          <label className="scene-music-toggle">
+            <input
+              type="checkbox"
+              checked={entity.allowMusic === true}
+              onChange={(event) => {
+                const allowMusic = event.target.checked;
+                update(
+                  (draft) => {
+                    draft.allowMusic = allowMusic;
+                    draft.updatedAt = nowIso();
+                  },
+                  allowMusic ? "Allow scene music" : "Disallow scene music",
+                );
+              }}
+            />
+            <span>
+              <strong>Allow music</strong>
+              <small>Permit background music or score in this clip.</small>
+            </span>
+          </label>
+        </div>
       </div>
       <GeneratorCard
         title="Scene video"

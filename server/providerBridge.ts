@@ -51,6 +51,8 @@ const SEEDANCE_REFERENCE_LIMITS = {
 const MIN_REFERENCE_DURATION_SECONDS = 2;
 const MAX_REFERENCE_DURATION_SECONDS = 30;
 const MAX_COMBINED_TIMED_REFERENCE_SECONDS = 30;
+export const NO_BACKGROUND_MUSIC_INSTRUCTION =
+  "No background music, no score, no soundtrack, no ambient musical pad, only diegetic tone and sound effects";
 const DEFAULT_STAGING_URL_TTL_SECONDS = 6 * 60 * 60;
 const execFileAsync = promisify(execFile);
 
@@ -102,6 +104,7 @@ export interface GenerationRequest {
   optionIndex?: number;
   canvas?: { width: number; height: number };
   durationSeconds?: number;
+  allowMusic?: boolean;
   voiceId?: string;
   speechText?: string;
   direction?: string;
@@ -981,6 +984,7 @@ export function composeSeedancePrompt(
     `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
     "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
     "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
+    request.allowMusic === true ? undefined : NO_BACKGROUND_MUSIC_INSTRUCTION,
   ]
     .filter(Boolean)
     .join("\n\n");

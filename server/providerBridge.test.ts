@@ -10,6 +10,7 @@ import {
   generateSeedanceOption,
   hydrateGenerationMediaReferences,
   isPrivateNetworkAddress,
+  NO_BACKGROUND_MUSIC_INSTRUCTION,
   parseCharacterConceptResponse,
   providerStatus,
   requestsMusicVocals,
@@ -410,9 +411,27 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload.prompt).toContain(sceneRequest.prompt);
     expect(payload.prompt).toContain(sceneRequest.stylePrompt);
     expect(payload.prompt).toContain("Hebrew (Israel)");
+    expect(payload.prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
     expect(payload).not.toHaveProperty("quality_tier");
     expect(payload).not.toHaveProperty("seed");
     expect(payload).not.toHaveProperty("fixed_lens");
+  });
+
+  it("forbids background music by default and omits the restriction after opt-in", () => {
+    const defaultPrompt = composeSeedancePrompt(sceneRequest, 0);
+    const disabledPrompt = composeSeedancePrompt(
+      { ...sceneRequest, allowMusic: false },
+      0,
+    );
+    const allowedPrompt = composeSeedancePrompt(
+      { ...sceneRequest, allowMusic: true },
+      0,
+    );
+
+    expect(defaultPrompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
+    expect(disabledPrompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
+    expect(allowedPrompt).not.toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
+    expect(allowedPrompt).toContain(sceneRequest.prompt);
   });
 
   it("switches to media-to-video and keeps every staged reference in prompt order", () => {

@@ -50,6 +50,8 @@ export interface GenerationSnapshot {
   optionCount?: GenerationOptionCount;
   /** Optional on batches created before Seedance reference-channel configuration. */
   seedanceChannel?: SeedanceReferenceChannel;
+  /** Optional on batches created before per-scene music control. */
+  allowMusic?: boolean;
   configRevision: number;
   capturedAt: string;
 }
@@ -156,6 +158,7 @@ export interface Scene extends BaseEntity {
   kind: "scene";
   prompt: PromptValue;
   durationSeconds: number;
+  allowMusic: boolean;
   generator: GeneratorSlot;
   dialogueLines: DialogueLine[];
 }

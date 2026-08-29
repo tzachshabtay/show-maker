@@ -329,6 +329,9 @@ export function useGenerationActions(showId: string) {
         explorationKey: batchId,
         optionCount,
         seedanceChannel: seedanceChannelForShow(currentShow),
+        ...(currentSlot.purpose === "scene-video"
+          ? { allowMusic: context?.allowMusic === true }
+          : {}),
         configRevision: currentShow.config.revision,
         capturedAt: timestamp,
       };
@@ -422,6 +425,9 @@ export function useGenerationActions(showId: string) {
             height: currentShow.config.canvas.height,
           },
           durationSeconds: context?.durationSeconds,
+          allowMusic: currentSlot.purpose === "scene-video"
+            ? context?.allowMusic === true
+            : undefined,
           voiceId: voiceCandidate?.provider?.voiceId,
           speechText: context?.dialogue?.spokenText,
           direction: context?.dialogue?.direction,

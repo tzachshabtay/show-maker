@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { createEntity, createShow } from "./factories";
 import type { GenerationBatch, GeneratorSlot } from "./model";
-import { selectedOrLatestBatchId } from "./queries";
+import { findGenerationContext, selectedOrLatestBatchId } from "./queries";
 
 function batch(id: string, candidateIds: string[]): GenerationBatch {
   return {
@@ -56,5 +57,18 @@ describe("selectedOrLatestBatchId", () => {
     emptySlot.activeBatchId = undefined;
 
     expect(selectedOrLatestBatchId(emptySlot)).toBeUndefined();
+  });
+});
+
+describe("scene generation context", () => {
+  it("carries the scene music preference to generation", () => {
+    const show = createShow("Music settings");
+    const scene = createEntity("scenes", 1);
+    if (scene.kind !== "scene") throw new Error("Expected a scene");
+    show.common.scenes.push(scene);
+
+    expect(findGenerationContext(show, scene.generator.id)?.allowMusic).toBe(false);
+    scene.allowMusic = true;
+    expect(findGenerationContext(show, scene.generator.id)?.allowMusic).toBe(true);
   });
 });

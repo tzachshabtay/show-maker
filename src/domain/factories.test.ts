@@ -41,6 +41,13 @@ describe("domain factories", () => {
     expect(character.notes).toEqual({ text: "", referenceIds: [] });
   });
 
+  it("creates scenes with music disabled by default", () => {
+    const scene = createEntity("scenes", 1);
+    expect(scene.kind).toBe("scene");
+    if (scene.kind !== "scene") throw new Error("Expected a scene");
+    expect(scene.allowMusic).toBe(false);
+  });
+
   it("keeps episode resources separate from the Common library", () => {
     const show = createShow("Signal House");
     const episode = createEpisode("Pilot", 1);

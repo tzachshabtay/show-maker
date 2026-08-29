@@ -58,6 +58,7 @@ export interface ProviderGenerationRequest {
   optionIndex?: number;
   canvas: { width: number; height: number };
   durationSeconds?: number;
+  allowMusic?: boolean;
   voiceId?: string;
   speechText?: string;
   direction?: string;
