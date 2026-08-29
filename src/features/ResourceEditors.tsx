@@ -1075,7 +1075,7 @@ export function SceneEditor({
             <span>
               <strong>Allow music</strong>
               <small>{sceneAudioMode === "exact"
-                ? "Permit selected music references in the exact mix; exact mode never invents a score."
+                ? "Permit selected music references and a Seedance-generated score in the native effects bed."
                 : "Permit Seedance to synthesize background music or score in this clip."}</small>
             </span>
           </label>
@@ -1088,13 +1088,13 @@ export function SceneEditor({
               {([
                 [
                   "exact",
-                  "Exact referenced audio",
-                  "Seedance audio is disabled; selected dialogue, sound effects, and music are mixed exactly.",
+                  "Exact dialogue + native effects",
+                  "Seedance creates a non-vocal ambience, foley, and effects bed while using selected line takes for lip-sync; Show Maker then mixes those exact takes into the soundtrack.",
                 ],
                 [
                   "native",
                   "Studio-style native audio",
-                  "Seedance generates dialogue, lip-sync, ambience, foley, and effects from the scene and storyboard prompts; selected voice takes only anchor speaker timbre.",
+                  "Seedance is told to use every selected line recording itself while jointly creating lip-sync, ambience, foley, and effects (provider best effort).",
                 ],
               ] as const).map(([mode, label, description]) => {
                 return (

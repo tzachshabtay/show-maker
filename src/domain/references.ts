@@ -18,6 +18,7 @@ export type GenerationMediaReferenceRole =
   | "object"
   | "audio"
   | "dialogue"
+  | "verbatim-dialogue"
   | "music"
   | "sound-effect"
   | "voice"

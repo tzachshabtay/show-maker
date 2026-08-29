@@ -47,7 +47,7 @@ export interface ProviderMediaReference {
   mediaKind: "image" | "audio" | "video";
   role: GenerationMediaReferenceRole;
   description?: string;
-  /** Preserve this selected audio asset in the returned video instead of regenerating it. */
+  /** Mix this selected dialogue take into the returned video after generation. */
   preserveExactAudio?: boolean;
   /** One staged audio asset may be reused at multiple points in the scene. */
   cueStartSeconds?: number[];
@@ -57,6 +57,8 @@ export interface ProviderNativeDialogueCue {
   speaker: string;
   text: string;
   direction?: string;
+  /** Exact staged line recording that should drive this cue when available. */
+  referenceName?: string;
   startSeconds: number;
   endSeconds: number;
 }

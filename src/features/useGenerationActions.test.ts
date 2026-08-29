@@ -23,6 +23,7 @@ import {
   scenePromptWithExactDialogue,
   seedanceChannelForShow,
   seedanceReferenceDescription,
+  verbatimDialogueReferenceName,
 } from "./useGenerationActions";
 
 function selectedSlot(
@@ -69,6 +70,23 @@ describe("Seedance request configuration", () => {
 
     delete (show.config as Partial<ShowConfig>).seedance;
     expect(seedanceChannelForShow(show)).toBe("standard");
+  });
+
+  it("gives repeated dialogue text distinct native take reference names", () => {
+    const first = verbatimDialogueReferenceName(
+      "Rachel",
+      "Hold your position.",
+      "dialogue-slot-aaaaaaaa",
+    );
+    const second = verbatimDialogueReferenceName(
+      "Rachel",
+      "Hold your position.",
+      "dialogue-slot-bbbbbbbb",
+    );
+
+    expect(first).not.toBe(second);
+    expect(first).toContain("aaaaaaaa");
+    expect(second).toContain("bbbbbbbb");
   });
 });
 
@@ -615,7 +633,7 @@ describe("storyboard generation references", () => {
     )).toEqual([2, 5]);
   });
 
-  it("treats exact music as a parallel layer instead of pushing dialogue past the scene", () => {
+  it("leaves music in the native bed without shifting exact dialogue", () => {
     const show = createShow("Parallel exact music");
     const scene = createEntity("scenes", 1);
     const music = createEntity("music", 1);
@@ -664,7 +682,7 @@ describe("storyboard generation references", () => {
 
     const cues = exactAudioCueStarts(show, scene.generator, prompt, options);
 
-    expect(cues.get(music.generator.id)).toEqual([0]);
+    expect(cues.get(music.generator.id)).toBeUndefined();
     expect(cues.get(line.generator.id)).toEqual([0]);
   });
 

@@ -373,7 +373,19 @@ function orderedReferencedSlots(
 }
 
 function exactAudioRole(role: ProviderMediaReference["role"]) {
-  return role === "dialogue" || role === "music" || role === "sound-effect";
+  return role === "dialogue";
+}
+
+export function verbatimDialogueReferenceName(
+  speaker: string,
+  text: string,
+  sourceSlotId: string,
+) {
+  const takeKey = sourceSlotId.slice(-8);
+  return compactReferenceDescription(
+    `${speaker} verbatim dialogue [${takeKey}] — ${text.replace(/\s+/gu, " ").trim()}`,
+    200,
+  );
 }
 
 function sceneAudioCueStarts(
@@ -491,10 +503,9 @@ export interface NativeDialogueCuePlan extends ProviderNativeDialogueCue {
 }
 
 /**
- * Seedance native dialogue is text-driven, but selected line readings remain
- * useful locally for timing-fit diagnostics. They are deliberately not uploaded
- * as dialogue media references: native speech and mouth motion are synthesized
- * together from this timed script.
+ * Seedance native dialogue is driven by a timed script plus the selected line
+ * recordings. Each cue is bound to its own staged take so the provider can use
+ * that recording directly instead of treating one sample as a generic voice.
  */
 export function nativeDialogueCues(
   show: ShowProject,
@@ -755,7 +766,6 @@ async function resolveSeedanceReferenceSources(
   const cueStarts = exactAudioCueStarts(show, slot, prompt, referenceOptions);
   const references: SeedanceReferenceSource[] = [];
   const usedBlobIds = new Set<string>();
-  const usedNativeVoiceCharacters = new Set<string>();
 
   const addSlotReference = async (
     referencedSlot: GeneratorSlot,
@@ -763,28 +773,27 @@ async function resolveSeedanceReferenceSources(
   ) => {
     const requestedRole = mediaReferenceRole(slot, referencedSlot, implicit);
     const dialogue = selectedDialogueReferenceForSlot(show, referencedSlot);
-    const nativeVoiceAnchor = context?.audioMode === "native" &&
+    const nativeDialogueSample = context?.audioMode === "native" &&
       requestedRole === "dialogue" && dialogue;
-    const nativeVoiceKey = dialogue?.line.characterId ?? dialogue?.characterName;
-    if (nativeVoiceAnchor && nativeVoiceKey) {
-      if (usedNativeVoiceCharacters.has(nativeVoiceKey)) return;
-      usedNativeVoiceCharacters.add(nativeVoiceKey);
-    }
-    const role = nativeVoiceAnchor ? "voice" : requestedRole;
+    const role = nativeDialogueSample ? "verbatim-dialogue" : requestedRole;
     const candidate = selectedCandidate(referencedSlot);
     const option = referenceOptions.find(
       (reference) => reference.id === `slot:${referencedSlot.id}`,
     );
     const sentence = dialogue?.spokenText.replace(/\s+/gu, " ");
-    const name = nativeVoiceAnchor
-      ? `${dialogue.characterName} native voice anchor`
+    const name = nativeDialogueSample
+      ? verbatimDialogueReferenceName(
+          dialogue.characterName,
+          sentence ?? "",
+          referencedSlot.id,
+        )
       : dialogue && sentence
       ? `${dialogue.characterName} — ${sentence}`
       : option?.label ?? candidate?.fileName ?? candidate?.label ?? "Media reference";
     if (!candidate?.blobId) {
       throw new Error(`${name} is selected but its local media file is unavailable.`);
     }
-    if (usedBlobIds.has(candidate.blobId)) return;
+    if (!nativeDialogueSample && usedBlobIds.has(candidate.blobId)) return;
     const blob = await loadMediaBlob(candidate.blobId);
     if (!blob) {
       throw new Error(`${name} is selected but its local media file could not be loaded.`);
@@ -804,14 +813,14 @@ async function resolveSeedanceReferenceSources(
       context?.audioMode !== "native" &&
       exactAudioRole(role) &&
       Boolean(exactCueStarts?.length);
-    const description = nativeVoiceAnchor
+    const description = nativeDialogueSample
       ? compactReferenceDescription(
           [
-            `Voice and timbre anchor for ${dialogue.characterName}.`,
+            `Verbatim finished dialogue recording by ${dialogue.characterName}: “${sentence}”.`,
             dialogue.direction
-              ? `Performance character: ${dialogue.direction}.`
+              ? `Director notes: ${dialogue.direction}.`
               : undefined,
-            "Use only this speaker's vocal identity, accent, resonance, and delivery character. Ignore the anchor recording's words and timing; speak only the authoritative timed dialogue written in braces in the scene prompt.",
+            "Use this supplied recording itself as the scene dialogue. Preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery; do not resynthesize, paraphrase, translate, time-stretch, or replace it. Animate the named speaker's mouth to this exact recording.",
           ].filter(Boolean).join(" "),
           MAX_SEEDANCE_REFERENCE_DESCRIPTION_LENGTH,
         )
@@ -851,7 +860,7 @@ async function resolveSeedanceReferenceSources(
         ? { preserveExactAudio: true, cueStartSeconds: exactCueStarts }
         : {}),
     });
-    usedBlobIds.add(candidate.blobId);
+    if (!nativeDialogueSample) usedBlobIds.add(candidate.blobId);
   };
 
   for (const referencedSlot of context?.implicitReferenceSlots ?? []) {
@@ -1096,6 +1105,11 @@ export function useGenerationActions(showId: string) {
               speaker: cue.speaker,
               text: cue.text,
               ...(cue.direction ? { direction: cue.direction } : {}),
+              referenceName: verbatimDialogueReferenceName(
+                cue.speaker,
+                cue.text,
+                cue.sourceSlotId,
+              ),
               startSeconds: cue.startSeconds,
               endSeconds: cue.endSeconds,
             }))

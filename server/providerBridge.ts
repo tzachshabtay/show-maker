@@ -134,6 +134,7 @@ export interface GenerationRequest {
     speaker: string;
     text: string;
     direction?: string;
+    referenceName?: string;
     startSeconds: number;
     endSeconds: number;
   }>;
@@ -799,11 +800,19 @@ function exactAudioFilterGraph(
   inputs: ExactAudioTemporaryInput[],
   durationSeconds: number,
   inputOffset: number,
+  includeSourceBed = false,
 ) {
   const sceneSamples = durationSeconds * EXACT_AUDIO_SAMPLE_RATE;
   const filters = [
     `anullsrc=r=${EXACT_AUDIO_SAMPLE_RATE}:cl=stereo,atrim=end_sample=${sceneSamples},asetpts=N/SR/TB[silence]`,
   ];
+  if (includeSourceBed) {
+    filters.push(
+      `[0:a:0]aresample=${EXACT_AUDIO_SAMPLE_RATE}:async=0:first_pts=0,` +
+        `aformat=sample_fmts=fltp:sample_rates=${EXACT_AUDIO_SAMPLE_RATE}:channel_layouts=stereo,` +
+        `atrim=end_sample=${sceneSamples},asetpts=N/SR/TB,volume=0.75[bed]`,
+    );
+  }
   inputs.forEach(({ overlay }, index) => {
     const startSamples = Math.round(overlay.startSeconds * EXACT_AUDIO_SAMPLE_RATE);
     const playableSamples = Math.max(1, sceneSamples - startSamples);
@@ -815,14 +824,48 @@ function exactAudioFilterGraph(
         `adelay=delays=${startSamples}S:all=1[a${index}]`,
     );
   });
-  const mixInputs = ["[silence]", ...inputs.map((_, index) => `[a${index}]`)].join("");
+  const mixInputs = [
+    "[silence]",
+    ...(includeSourceBed ? ["[bed]"] : []),
+    ...inputs.map((_, index) => `[a${index}]`),
+  ].join("");
+  const mixInputCount = inputs.length + 1 + (includeSourceBed ? 1 : 0);
   filters.push(
-    `${mixInputs}amix=inputs=${inputs.length + 1}:duration=first:` +
+    `${mixInputs}amix=inputs=${mixInputCount}:duration=first:` +
       "dropout_transition=0:normalize=0," +
       "alimiter=limit=0.891251:attack=5:release=50:level=disabled:latency=1," +
       `atrim=end_sample=${sceneSamples},asetpts=N/SR/TB[aout]`,
   );
   return filters.join(";");
+}
+
+async function mediaFileHasAudioStream(filename: string) {
+  try {
+    const { stdout } = await execFileAsync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=index",
+        "-of",
+        "csv=p=0",
+        filename,
+      ],
+      { timeout: 30_000, maxBuffer: 1024 * 1024, encoding: "utf8" },
+    );
+    return Boolean(stdout.trim());
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      throw new HttpError(
+        "ffprobe is required for exact dialogue with native effects. Install ffmpeg and restart Show Maker.",
+        503,
+      );
+    }
+    throw exactAudioFfmpegError(error, "The generated Seedance soundtrack could not be inspected");
+  }
 }
 
 async function withExactAudioTemporaryInputs<T>(
@@ -920,6 +963,7 @@ export async function mixExactAudioIntoSeedanceVideo(
       const inputVideo = path.join(directory, "seedance-input.mp4");
       const outputVideo = path.join(directory, "show-maker-exact-audio.mp4");
       await writeFile(inputVideo, videoBytes, { mode: 0o600 });
+      const includeSourceBed = await mediaFileHasAudioStream(inputVideo);
       const args = [
         "-nostdin",
         "-hide_banner",
@@ -934,7 +978,7 @@ export async function mixExactAudioIntoSeedanceVideo(
         "-filter_complex_threads",
         "1",
         "-filter_complex",
-        exactAudioFilterGraph(inputs, durationSeconds, 1),
+        exactAudioFilterGraph(inputs, durationSeconds, 1, includeSourceBed),
         "-map",
         "0:v:0",
         "-map",
@@ -1354,6 +1398,9 @@ export async function hydrateGenerationMediaReferences(
 function referenceRoleRule(reference: GenerationMediaReference) {
   const role = reference.role.toLowerCase().replace(/[_-]+/g, " ");
   if (role.includes("dialogue")) {
+    if (role.includes("verbatim")) {
+      return ["verbatim-dialogue", "use this supplied recording itself unchanged as final dialogue; preserve waveform, voice, words, timing, pitch, and cadence; animate exact lip-sync; never resynthesize or replace"] as const;
+    }
     return reference.preserveExactAudio === true
       ? ["locked-dialogue", "use exact speaker, words, performance, and timing; lip-sync to the recording; never replace or paraphrase"] as const
       : ["dialogue", "match the named speaker, words, emotion, cadence, and timing"] as const;
@@ -1398,6 +1445,9 @@ function referenceRoleRule(reference: GenerationMediaReference) {
 function referenceRoleInstruction(reference: GenerationMediaReference) {
   const role = reference.role.toLowerCase().replace(/[_-]+/g, " ");
   if (role.includes("dialogue")) {
+    if (role.includes("verbatim")) {
+      return "Use this supplied recording itself unchanged as the final scene dialogue: preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery; animate the named speaker's mouth to it exactly; never resynthesize, paraphrase, translate, time-stretch, or replace it.";
+    }
     return reference.preserveExactAudio === true
       ? "Treat it as a verbatim locked dialogue performance: animate the named speaker's mouth, expression, and timing to this exact recording; never paraphrase, translate, recast, merge, or invent words."
       : "Treat it as dialogue performance guidance: synthesize intelligible speech in the requested language while matching the named speaker, wording, emotion, cadence, and timing as closely as possible.";
@@ -1594,6 +1644,7 @@ interface NormalizedNativeDialogueCue {
   speaker: string;
   text: string;
   direction?: string;
+  referenceName?: string;
   startSeconds: number;
   endSeconds: number;
 }
@@ -1640,6 +1691,9 @@ function normalizedNativeDialogueCues(
     const direction = typeof rawCue?.direction === "string" && rawCue.direction.trim()
       ? compactNativeDialogueField(rawCue.direction, "direction", 400)
       : undefined;
+    const referenceName = typeof rawCue?.referenceName === "string" && rawCue.referenceName.trim()
+      ? compactNativeDialogueField(rawCue.referenceName, "reference name", 200)
+      : undefined;
     const roundedStart = Math.round(startSeconds * 1000) / 1000;
     const roundedEnd = Math.round(endSeconds * 1000) / 1000;
     if (roundedEnd <= roundedStart || roundedEnd > sceneDuration) {
@@ -1651,6 +1705,7 @@ function normalizedNativeDialogueCues(
       speaker: compactNativeDialogueField(rawCue?.speaker, "a speaker", 120),
       text: compactNativeDialogueField(rawCue?.text, "spoken text", 700),
       ...(direction ? { direction } : {}),
+      ...(referenceName ? { referenceName } : {}),
       startSeconds: roundedStart,
       endSeconds: roundedEnd,
     };
@@ -1678,29 +1733,47 @@ function composeNativeAudioPlan(
   if (request.audioMode !== "native") return undefined;
   const cues = normalizedNativeDialogueCues(request);
   const lines = cues.map((cue) => {
-    const voiceReferenceIndex = request.mediaReferences?.findIndex((reference) =>
-      reference.role.toLowerCase().replace(/[_-]+/g, " ").includes("voice") &&
-      reference.name === `${cue.speaker} native voice anchor`
+    const dialogueReferenceName = cue.referenceName ?? `${cue.speaker} native voice anchor`;
+    const dialogueReferenceIndex = request.mediaReferences?.findIndex((reference) =>
+      reference.name === dialogueReferenceName &&
+      (
+        cue.referenceName
+          ? reference.role.toLowerCase().replace(/[_-]+/g, " ").includes("dialogue")
+          : reference.role.toLowerCase().replace(/[_-]+/g, " ").includes("voice")
+      )
     ) ?? -1;
-    const voiceReference = voiceReferenceIndex >= 0
-      ? request.mediaReferences?.[voiceReferenceIndex]
+    const dialogueReference = dialogueReferenceIndex >= 0
+      ? request.mediaReferences?.[dialogueReferenceIndex]
       : undefined;
     const direction = cue.direction
       ? ` Delivery: ${seedanceDialogueSyntax(cue.direction)}.`
       : "";
-    const voiceDirection = voiceReference
-      ? profile === "compact"
-        ? ` Voice: media_urls[${voiceReferenceIndex}] “${compactNormalizedText(voiceReference.name, 120) ?? voiceReference.name}” (timbre only; ignore its words/timing).`
-        : ` Use the supplied voice-timbre reference named “${voiceReference.name}” only for this speaker's vocal identity; ignore its recorded words and timing.`
+    const referenceDirection = dialogueReference
+      ? cue.referenceName
+        ? profile === "compact"
+          ? ` Audio: media_urls[${dialogueReferenceIndex}] “${compactNormalizedText(dialogueReference.name, 120) ?? dialogueReference.name}”; use this recording itself unchanged as final dialogue and lip-sync exactly to it—never resynthesize or replace it.`
+          : ` Use the supplied dialogue recording named “${dialogueReference.name}” itself, unchanged, as the final scene audio for this line. Preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery; begin it at ${cue.startSeconds.toFixed(3)}s, animate the named speaker's mouth to it exactly, and never resynthesize, paraphrase, translate, time-stretch, or replace it.`
+        : profile === "compact"
+          ? ` Voice: media_urls[${dialogueReferenceIndex}] “${compactNormalizedText(dialogueReference.name, 120) ?? dialogueReference.name}” (timbre only; ignore its words/timing).`
+          : ` Use the supplied voice-timbre reference named “${dialogueReference.name}” only for this speaker's vocal identity; ignore its recorded words and timing.`
       : "";
-    const line = `${cue.startSeconds.toFixed(3)}-${cue.endSeconds.toFixed(3)}s — ONLY ${cue.speaker} speaks in ${language}: {${seedanceDialogueSyntax(cue.text)}}.${direction}${voiceDirection}`;
+    const line = `${cue.startSeconds.toFixed(3)}-${cue.endSeconds.toFixed(3)}s — ONLY ${cue.speaker} speaks in ${language}: {${seedanceDialogueSyntax(cue.text)}}.${direction}${referenceDirection}`;
     return profile === "compact"
       ? line
       : `${line} Every other character is silent with a closed, still mouth; show natural lip movement only on the named speaker.`;
   });
+  const usesVerbatimDialogue = cues.some((cue) =>
+    Boolean(cue.referenceName) &&
+    request.mediaReferences?.some((reference) =>
+      reference.name === cue.referenceName &&
+      reference.role.toLowerCase().replace(/[_-]+/g, " ").includes("dialogue")
+    )
+  );
   if (profile === "full") {
     return [
-      "Native soundtrack plan — generate picture, speech, mouth motion, ambience, foley, and physical sound effects jointly in one pass.",
+      usesVerbatimDialogue
+        ? "Native soundtrack plan — generate picture, mouth motion, ambience, foley, and physical sound effects jointly in one pass; play the supplied dialogue recordings themselves instead of synthesizing replacement speech."
+        : "Native soundtrack plan — generate picture, speech, mouth motion, ambience, foley, and physical sound effects jointly in one pass.",
       request.languageCode === "he"
         ? "כל הדיאלוג חייב להיאמר בעברית ישראלית טבעית וברורה, בדיוק במילים שבין הסוגריים המסולסלים. אין לתרגם, לנסח מחדש, להוסיף או להמציא מילים."
         : "All dialogue must be natural, intelligible English using exactly the words inside braces. Do not translate, paraphrase, add, or invent words.",
@@ -1711,7 +1784,9 @@ function composeNativeAudioPlan(
     ].join("\n");
   }
   return [
-    "Native audio: generate speech, mouth motion, ambience, foley, and physical sound effects jointly with picture.",
+    usesVerbatimDialogue
+      ? "Native audio: generate picture, mouth motion, ambience, foley, and physical sound effects; play supplied dialogue recordings unchanged instead of synthesizing speech."
+      : "Native audio: generate speech, mouth motion, ambience, foley, and physical sound effects jointly with picture.",
     request.languageCode === "he"
       ? "כל הדיאלוג חייב להיאמר בעברית ישראלית טבעית וברורה, בדיוק במילים שבין הסוגריים המסולסלים. אין לתרגם, לנסח מחדש, להוסיף או להמציא מילים."
       : "All dialogue must be natural, intelligible English using exactly the words inside braces. Do not translate, paraphrase, add, or invent words.",
@@ -1747,17 +1822,17 @@ export function composeSeedancePrompt(
         : undefined,
       exactAudioMode
         ? hasExactAudioReferences
-          ? "Exact audio post-production: generate silent visuals and animate every named speaker, action, and mouth movement to the timing of the corresponding exact audio reference. Show Maker will place those original recordings into the final soundtrack. Do not invent extra dialogue, singing, vocalizations, or unrelated mouth movements."
-          : "Exact audio post-production: generate silent visuals with no synthesized soundtrack. Show Maker will add any final soundtrack separately. Do not invent dialogue, singing, vocalizations, or unrelated mouth movements."
+          ? "Exact dialogue with native effects: generate a synchronized NON-VOCAL sound bed containing room tone, environmental ambience, action foley, and every requested diegetic <sound effect>. Do not synthesize, speak, sing, whisper, mutter, chant, or include any human voice or pseudo-language in the output soundtrack. Use each supplied exact dialogue recording only to drive the named speaker's mouth, face, breath, and performance timing; Show Maker will mix those original recordings into the generated effects bed afterward."
+          : "Exact dialogue with native effects: generate synchronized room tone, environmental ambience, action foley, and every requested diegetic <sound effect>, but no synthesized speech, singing, whispering, muttering, chanting, human vocalization, or pseudo-language. Show Maker will add dialogue separately."
         : undefined,
       composeNativeAudioPlan(request, language, profile),
       exactAudioMode
-        ? `Dialogue and lip-sync language: ${language}. Animate the supplied wording and recordings as natural ${language}, but synthesize no replacement speech or pseudo-language.`
+        ? `Exact lip-sync language: ${language}. For each dialogue recording, keep every mouth closed and still before its cue; start the named speaker's first mouth movement exactly at the listed cue time; follow that recording's phoneme rhythm, syllables, pauses, cadence, and duration frame by frame; close the mouth when the recording ends; every non-speaker remains closed and still. Never put replacement speech in the output audio track.`
         : `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
       `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
       "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
       exactAudioMode
-        ? "Use stable faces, consistent character identity, natural motion, coherent anatomy, and cinematic detail. Return clean silent picture for Show Maker's exact soundtrack. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested."
+        ? "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, precise mouth animation, and a clean non-vocal native effects bed. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested."
         : "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
       request.allowMusic === true ? undefined : NO_BACKGROUND_MUSIC_INSTRUCTION,
     ]
@@ -1824,10 +1899,9 @@ export function buildSeedanceVideoPayload(
     aspect_ratio: seedanceAspectRatio(request.canvas),
     duration: seedanceDuration(request.durationSeconds),
     resolution: seedanceResolution(request.canvas),
-    generate_audio: !(
-      request.audioMode === "exact" ||
-      mediaReferences.some((reference) => reference.preserveExactAudio === true)
-    ),
+    // Exact mode still asks Seedance for a non-vocal ambience/foley/SFX bed;
+    // selected dialogue recordings are mixed into that bed after download.
+    generate_audio: true,
   };
 }
 
