@@ -8,6 +8,7 @@ import {
   Shirt,
   Sparkles,
   Trash2,
+  TriangleAlert,
   UserRound,
   Volume2,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import {
 } from "../domain/references";
 import {
   composeStoryboardPrompt,
+  composeNativeSoundDesignPrompt,
   initialStoryboardFrameBeatIds,
   storyboardBeatContinuityReady,
   storyboardDuration,
@@ -47,11 +49,19 @@ import type {
   PromptValue,
   ScopeRef,
   Scene,
+  SceneAudioMode,
   ShowProject,
   Variant,
 } from "../domain/model";
 import { requestStoryboardPlan } from "../platform/providers";
-import { useGenerationActions } from "./useGenerationActions";
+import { loadMediaBlob } from "../platform/web/database";
+import { mediaDurationSeconds } from "../platform/web/mediaMetadata";
+import {
+  nativeDialogueCues,
+  useGenerationActions,
+} from "./useGenerationActions";
+
+const EMPTY_PROMPT: PromptValue = { text: "", referenceIds: [] };
 
 export type EntityUpdate<T extends LibraryEntity> = (
   recipe: (entity: T) => void,
@@ -555,7 +565,7 @@ function DialogueCard({
   line,
   index,
   sceneDurationSeconds,
-  exactAudioEnabled,
+  audioMode,
   show,
   scope,
   onUpdate,
@@ -564,7 +574,7 @@ function DialogueCard({
   line: DialogueLine;
   index: number;
   sceneDurationSeconds: number;
-  exactAudioEnabled: boolean;
+  audioMode: SceneAudioMode;
   show: ShowProject;
   scope: ScopeRef;
   onUpdate: (recipe: (line: DialogueLine) => void, label: string, coalesceKey?: string) => void;
@@ -618,13 +628,12 @@ function DialogueCard({
           </Field>
           <Field
             label="Start at"
-            hint={exactAudioEnabled
-              ? "Seconds · blank = auto from storyboard beat/order"
-              : "Available in Exact referenced audio mode"}
+            hint={audioMode === "native"
+              ? "Seconds · guides the native speaker timeline"
+              : "Seconds · blank = auto from storyboard beat/order"}
           >
             <TextInput
               type="number"
-              disabled={!exactAudioEnabled}
               min={0}
               max={Math.max(0, sceneDurationSeconds - 0.01)}
               step={0.1}
@@ -715,7 +724,10 @@ export function SceneEditor({
   update: EntityUpdate<Scene>;
 }) {
   const { generate, select, upload } = useGenerationActions(show.id);
-  const referenceOptions = getReferenceOptions(show, scope, "video");
+  const referenceOptions = useMemo(
+    () => getReferenceOptions(show, scope, "video"),
+    [scope, show],
+  );
   const imageOptionCount = generationOptionCount(show.config, "image");
   const videoOptionCount = generationOptionCount(show.config, "video");
   const soundOptionCount = generationOptionCount(show.config, "audio");
@@ -729,6 +741,7 @@ export function SceneEditor({
     () => composeStoryboardPrompt(entity.prompt, entity.storyboard),
     [entity.prompt, entity.storyboard],
   );
+  const nativeSoundDesign = entity.nativeSoundDesign ?? EMPTY_PROMPT;
   const storyboardTotal = storyboardDuration(entity.storyboard);
   const storyboardFramesSelected = entity.storyboard.filter(
     (beat) => Boolean(selectedCandidate(beat.generator)?.blobId),
@@ -750,9 +763,167 @@ export function SceneEditor({
     storyboardTotal === entity.durationSeconds &&
     !storyboardHasEmptyPrompt &&
     storyboardFramesSelected === entity.storyboard.length;
-  const generationPrompt = sceneGenerationMode === "storyboard"
+  const baseGenerationPrompt = sceneGenerationMode === "storyboard"
     ? storyboardPrompt
     : entity.prompt;
+  const generationPrompt = useMemo(
+    () => sceneAudioMode === "native"
+      ? composeNativeSoundDesignPrompt(baseGenerationPrompt, nativeSoundDesign)
+      : baseGenerationPrompt,
+    [baseGenerationPrompt, nativeSoundDesign, sceneAudioMode],
+  );
+  const nativeSoundReferenceOptions = referenceOptions.filter((option) =>
+    option.mediaKind === "audio" &&
+    (
+      option.path.includes("Sound effects") ||
+      (entity.allowMusic === true && option.path.includes("Music"))
+    )
+  );
+  const nativeDialogueSeedPlan = useMemo(
+    () => nativeDialogueCues(
+      show,
+      entity.generator,
+      generationPrompt,
+      referenceOptions,
+    ),
+    [entity.generator, generationPrompt, referenceOptions, show],
+  );
+  const [legacyTakeDurations, setLegacyTakeDurations] = useState<Record<string, number>>({});
+  const [legacyTakeDurationFailures, setLegacyTakeDurationFailures] = useState<Record<string, true>>({});
+  useEffect(() => {
+    let cancelled = false;
+    const missing = nativeDialogueSeedPlan.filter(
+      (cue) => cue.selectedTakeDurationSeconds === undefined,
+    );
+    if (!missing.length) return;
+    void Promise.all(missing.map(async (cue) => {
+      const durationKey = cue.sourceBlobId ?? cue.sourceSlotId;
+      try {
+        const blob = cue.sourceBlobId ? await loadMediaBlob(cue.sourceBlobId) : undefined;
+        const duration = blob ? await mediaDurationSeconds(blob) : undefined;
+        return { durationKey, duration, failed: duration === undefined };
+      } catch {
+        return { durationKey, duration: undefined, failed: true };
+      }
+    })).then((measurements) => {
+      if (cancelled) return;
+      setLegacyTakeDurations((current) => {
+        const next = { ...current };
+        for (const measurement of measurements) {
+          delete next[measurement.durationKey];
+          if (measurement.duration !== undefined) {
+            next[measurement.durationKey] = measurement.duration;
+          }
+        }
+        return next;
+      });
+      setLegacyTakeDurationFailures((current) => {
+        const next = { ...current };
+        for (const measurement of measurements) {
+          delete next[measurement.durationKey];
+          if (measurement.failed) next[measurement.durationKey] = true;
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeDialogueSeedPlan]);
+  const legacyDurationOverrides = useMemo(() => {
+    const overrides: Record<string, number> = {};
+    for (const cue of nativeDialogueSeedPlan) {
+      const duration = legacyTakeDurations[cue.sourceBlobId ?? cue.sourceSlotId];
+      if (duration !== undefined) overrides[cue.sourceSlotId] = duration;
+    }
+    return overrides;
+  }, [legacyTakeDurations, nativeDialogueSeedPlan]);
+  const nativeDialoguePlan = useMemo(
+    () => nativeDialogueCues(
+      show,
+      entity.generator,
+      generationPrompt,
+      referenceOptions,
+      legacyDurationOverrides,
+    ),
+    [entity.generator, generationPrompt, legacyDurationOverrides, referenceOptions, show],
+  );
+  const measuredNativeCueCount = nativeDialoguePlan.filter(
+    (cue) => cue.selectedTakeDurationSeconds !== undefined,
+  ).length;
+  const knownDialogueSeconds = nativeDialoguePlan.reduce(
+    (total, cue) => total + (cue.selectedTakeDurationSeconds ?? 0),
+    0,
+  );
+  const overfullNativeCues = nativeDialoguePlan.filter((cue) =>
+    cue.selectedTakeDurationSeconds !== undefined &&
+    cue.selectedTakeDurationSeconds > cue.endSeconds - cue.startSeconds + 0.05
+  );
+  const nativeTimelineIsTight = measuredNativeCueCount === nativeDialoguePlan.length &&
+    knownDialogueSeconds > entity.durationSeconds * 0.85;
+  const nativeTimingUnavailable = nativeDialogueSeedPlan.some((cue) =>
+    cue.selectedTakeDurationSeconds === undefined &&
+    legacyTakeDurationFailures[cue.sourceBlobId ?? cue.sourceSlotId] === true
+  );
+  const nativeTimingPending = nativeDialogueSeedPlan.some((cue) =>
+    cue.selectedTakeDurationSeconds === undefined &&
+    legacyTakeDurations[cue.sourceBlobId ?? cue.sourceSlotId] === undefined &&
+    legacyTakeDurationFailures[cue.sourceBlobId ?? cue.sourceSlotId] !== true
+  );
+  const nativeGenerationDisabledReason = sceneAudioMode === "native"
+    ? nativeTimingPending
+      ? "Wait for Show Maker to measure the selected dialogue takes"
+      : nativeTimingUnavailable
+        ? "A selected dialogue take could not be measured; re-upload or regenerate it"
+        : overfullNativeCues.length
+          ? "Native dialogue does not fit its assigned time windows; lengthen the scene or beats"
+          : undefined
+    : undefined;
+  const nativeFitRecommendation = useMemo(() => {
+    if (
+      sceneAudioMode !== "native" ||
+      !nativeDialoguePlan.length ||
+      measuredNativeCueCount !== nativeDialoguePlan.length
+    ) return undefined;
+    if (sceneGenerationMode !== "storyboard" || !entity.storyboard.length) {
+      const durationSeconds = Math.ceil(
+        knownDialogueSeconds + nativeDialoguePlan.length * 0.5,
+      );
+      return durationSeconds > entity.durationSeconds && durationSeconds <= 30
+        ? { durationSeconds, beatDurations: undefined }
+        : undefined;
+    }
+    let elapsed = 0;
+    const beatDurations = entity.storyboard.map((beat) => {
+      const start = elapsed;
+      const end = start + beat.durationSeconds;
+      elapsed = end;
+      const cues = nativeDialoguePlan.filter(
+        (cue) => cue.startSeconds >= start && cue.startSeconds < end,
+      );
+      if (!cues.length) return beat.durationSeconds;
+      const speechSeconds = cues.reduce(
+        (total, cue) => total + (cue.selectedTakeDurationSeconds ?? 0),
+        0,
+      );
+      return Math.max(
+        beat.durationSeconds,
+        Math.ceil(speechSeconds + cues.length * 0.5),
+      );
+    });
+    const durationSeconds = beatDurations.reduce((total, duration) => total + duration, 0);
+    return durationSeconds > entity.durationSeconds && durationSeconds <= 30
+      ? { durationSeconds, beatDurations }
+      : undefined;
+  }, [
+    entity.durationSeconds,
+    entity.storyboard,
+    knownDialogueSeconds,
+    measuredNativeCueCount,
+    nativeDialoguePlan,
+    sceneAudioMode,
+    sceneGenerationMode,
+  ]);
   const attachedReferenceIds = new Set([
     ...show.config.stylePrompt.referenceIds,
     ...generationPrompt.referenceIds,
@@ -939,8 +1110,8 @@ export function SceneEditor({
                 ],
                 [
                   "native",
-                  "Seedance native audio",
-                  "Audio references are generative; voices and exact wording may change.",
+                  "Studio-style native audio",
+                  "Seedance jointly creates quoted dialogue, lip-sync, ambience, and effects; one take per speaker anchors voice timbre.",
                 ],
               ] as const).map(([mode, label, description]) => {
                 return (
@@ -975,6 +1146,103 @@ export function SceneEditor({
           </Field>
         </div>
       </div>
+
+      {sceneAudioMode === "native" ? (
+        <section className="native-audio-director">
+          <div className="native-audio-director__heading">
+            <div>
+              <h2>Seedance native soundtrack</h2>
+              <p>
+                Dialogue is sent as a timed, quoted {show.config.language?.code === "he" ? "Hebrew" : "English"} script so Seedance creates speech and lip movement together.
+                One selected ElevenLabs take per speaker is sent only as a voice/timbre anchor; exact wording and timing come from the script.
+              </p>
+            </div>
+            <Badge tone="neutral">Studio-style prompt</Badge>
+          </div>
+          <PromptEditor
+            label="Native sound design"
+            value={nativeSoundDesign}
+            options={nativeSoundReferenceOptions}
+            rows={3}
+            hint="Describe mandatory ambience, foley, and effects. Type @ to attach a selected sound effect; attached music is available only when Allow music is on."
+            placeholder="Laser fire outside the ship, urgent console beeps, low engine hum, clothing movement, room tone…"
+            onChange={(value) =>
+              update(
+                (draft) => {
+                  draft.nativeSoundDesign = value;
+                  draft.updatedAt = nowIso();
+                },
+                "Edit native sound design",
+                `scene:${entity.id}:native-sound-design`,
+              )
+            }
+          />
+          <p className="native-audio-director__provider-note">
+            Current provider: seedance2ai.io API bridge. It is separate from the Seedance Studio service,
+            so Show Maker converts reference pills into provider-safe natural-language mappings.
+          </p>
+          {overfullNativeCues.length || nativeTimelineIsTight ? (
+            <div className="native-audio-warning" role="status">
+              <TriangleAlert size={17} />
+              <div>
+                <strong>Dialogue timing is overfull</strong>
+                <p>
+                  {knownDialogueSeconds.toFixed(2)}s of selected speech is assigned inside this {entity.durationSeconds}s scene,
+                  before pauses, reactions, ambience, or effects. Seedance may compress, overlap, omit, or rewrite speech.
+                </p>
+                {overfullNativeCues.length ? (
+                  <ul>
+                    {overfullNativeCues.slice(0, 3).map((cue, index) => (
+                      <li key={`${cue.speaker}-${cue.startSeconds}-${index}`}>
+                        {cue.speaker}: {cue.selectedTakeDurationSeconds?.toFixed(2)}s take in a {(cue.endSeconds - cue.startSeconds).toFixed(2)}s window
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                <small>Shorten the lines or lengthen their storyboard beats before generating.</small>
+                {nativeFitRecommendation ? (
+                  <Button
+                    size="small"
+                    variant="ghost"
+                    onClick={() =>
+                      update(
+                        (draft) => {
+                          draft.durationSeconds = nativeFitRecommendation.durationSeconds;
+                          nativeFitRecommendation.beatDurations?.forEach((duration, index) => {
+                            const beat = draft.storyboard[index];
+                            if (beat) beat.durationSeconds = duration;
+                          });
+                          draft.updatedAt = nowIso();
+                        },
+                        "Fit scene timing to native dialogue",
+                      )
+                    }
+                  >
+                    Fit {sceneGenerationMode === "storyboard" ? "storyboard" : "scene"} to dialogue · {nativeFitRecommendation.durationSeconds}s
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : nativeTimingUnavailable ? (
+            <div className="native-audio-warning" role="status">
+              <TriangleAlert size={17} />
+              <div>
+                <strong>Dialogue timing is unavailable</strong>
+                <p>A selected line take could not be measured from its original local audio.</p>
+                <small>Re-upload or regenerate that take before starting a native scene generation.</small>
+              </div>
+            </div>
+          ) : nativeDialoguePlan.length && measuredNativeCueCount === nativeDialoguePlan.length ? (
+            <div className="native-audio-fit" role="status">
+              {nativeDialoguePlan.length} timed {nativeDialoguePlan.length === 1 ? "line" : "lines"} · {knownDialogueSeconds.toFixed(2)}s of measured speech in {entity.durationSeconds}s
+            </div>
+          ) : nativeDialoguePlan.length ? (
+            <div className="native-audio-fit" role="status">
+              {nativeDialoguePlan.length} timed {nativeDialoguePlan.length === 1 ? "line" : "lines"} · measuring selected takes for a timing check…
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       <section className="scene-workflow-section">
         <div className="scene-workflow-section__heading">
@@ -1021,10 +1289,11 @@ export function SceneEditor({
           provider={show.config.providers.video}
           slot={entity.generator}
           optionCount={videoOptionCount}
-          prompt={entity.prompt}
+          prompt={generationPrompt}
           referenceOptions={referenceOptions}
           requiresMediaStaging={requiresMediaStaging}
-          onGenerate={() => generate(entity.generator.id, entity.prompt, referenceOptions)}
+          disabledReason={nativeGenerationDisabledReason}
+          onGenerate={() => generate(entity.generator.id, generationPrompt, referenceOptions)}
           onSelect={(candidateId) => select(entity.generator.id, candidateId)}
           onUpload={(file) => void upload(entity.generator.id, file)}
         />
@@ -1198,13 +1467,15 @@ export function SceneEditor({
             provider={show.config.providers.video}
             slot={entity.generator}
             optionCount={videoOptionCount}
-            prompt={storyboardPrompt}
+            prompt={generationPrompt}
             referenceOptions={referenceOptions}
             requiresMediaStaging={requiresMediaStaging}
-            disabledReason={storyboardReady ? undefined : storyboardDisabledReason}
+            disabledReason={storyboardReady
+              ? nativeGenerationDisabledReason
+              : storyboardDisabledReason}
             generateLabel="Generate from storyboard"
             regenerateLabel="Generate from storyboard"
-            onGenerate={() => generate(entity.generator.id, storyboardPrompt, referenceOptions)}
+            onGenerate={() => generate(entity.generator.id, generationPrompt, referenceOptions)}
             onSelect={(candidateId) => select(entity.generator.id, candidateId)}
             onUpload={(file) => void upload(entity.generator.id, file)}
           />
@@ -1231,7 +1502,7 @@ export function SceneEditor({
                 line={line}
                 index={index}
                 sceneDurationSeconds={entity.durationSeconds}
-                exactAudioEnabled={sceneAudioMode === "exact"}
+                audioMode={sceneAudioMode}
                 show={show}
                 scope={scope}
                 onUpdate={(recipe, label, coalesceKey) =>

@@ -897,6 +897,104 @@ describe("Seedance 2.5 scene generation", () => {
     expect(allowedPrompt).toContain(sceneRequest.prompt);
   });
 
+  it("serializes native dialogue as a timed sole-speaker Hebrew script with mandatory sound design", () => {
+    const request = {
+      ...sceneRequest,
+      audioMode: "native" as const,
+      prompt: [
+        sceneRequest.prompt,
+        "Mandatory native sound design (clearly audible and synchronized):\nLaser fire, console alarms, and engine room tone.",
+      ].join("\n\n"),
+      nativeDialogue: [
+        {
+          speaker: "Rachel",
+          text: "הם יורים עלינו",
+          direction: "בהולה אבל ברורה",
+          startSeconds: 0,
+          endSeconds: 3,
+        },
+        {
+          speaker: "Captain",
+          text: "כולם לעמדות",
+          startSeconds: 3,
+          endSeconds: 6,
+        },
+      ],
+      mediaReferences: [{
+        stagingId: "rachel_native_voice_anchor",
+        name: "Rachel native voice anchor",
+        mediaKind: "audio" as const,
+        role: "voice",
+        mediaUrl: "https://private.example.test/rachel-voice.wav?signed=yes",
+        durationSeconds: 2.08,
+      }],
+    };
+
+    const payload = buildSeedanceVideoPayload(request, 0);
+
+    expect(payload.generate_audio).toBe(true);
+    expect(payload.media_urls).toEqual([
+      "https://private.example.test/rachel-voice.wav?signed=yes",
+    ]);
+    expect(payload.prompt).toContain("ONLY Rachel speaks in Hebrew (Israel)");
+    expect(payload.prompt).toContain("{הם יורים עלינו}");
+    expect(payload.prompt).toContain("0.000-3.000s");
+    expect(payload.prompt).toContain("3.000-6.000s");
+    expect(payload.prompt).toContain("Every other character is silent");
+    expect(payload.prompt).toContain(
+      "Use the supplied voice-timbre reference named “Rachel native voice anchor”",
+    );
+    expect(payload.prompt).toContain("כל הדיאלוג חייב להיאמר בעברית");
+    expect(payload.prompt).toContain("Sound design is mandatory");
+    expect(payload.prompt).toContain("Laser fire, console alarms");
+    expect(payload.prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
+  });
+
+  it("rejects native dialogue windows outside the scene before starting a task", () => {
+    expect(() => composeSeedancePrompt({
+      ...sceneRequest,
+      audioMode: "native",
+      nativeDialogue: [{
+        speaker: "Rachel",
+        text: "שלום",
+        startSeconds: 7,
+        endSeconds: 9,
+      }],
+    }, 0)).toThrow(/valid time range inside the scene/iu);
+  });
+
+  it("rejects overlapping native speakers after millisecond normalization", () => {
+    expect(() => composeSeedancePrompt({
+      ...sceneRequest,
+      audioMode: "native",
+      nativeDialogue: [
+        {
+          speaker: "Rachel",
+          text: "שלום",
+          startSeconds: 1,
+          endSeconds: 3,
+        },
+        {
+          speaker: "Uri",
+          text: "כן",
+          startSeconds: 2.9994,
+          endSeconds: 4,
+        },
+      ],
+    }, 0)).toThrow(/cannot overlap/iu);
+
+    expect(() => composeSeedancePrompt({
+      ...sceneRequest,
+      audioMode: "native",
+      nativeDialogue: [{
+        speaker: "Rachel",
+        text: "שלום",
+        startSeconds: 1.0001,
+        endSeconds: 1.0004,
+      }],
+    }, 0)).toThrow(/millisecond rounding/iu);
+  });
+
   it("disables generated audio and reserves exact selected dialogue for post-mix", () => {
     const exactDialogue = {
       stagingId: "staged_exact_dialogue_123456",
@@ -1009,6 +1107,9 @@ describe("Seedance 2.5 scene generation", () => {
     );
     expect(payload.prompt.indexOf("Audio 1 (media_urls item 2")).toBeLessThan(
       payload.prompt.indexOf("Video 1 (media_urls item 3"),
+    );
+    expect(payload.prompt.indexOf("Seedance media references")).toBeLessThan(
+      payload.prompt.indexOf("Create one continuous"),
     );
     expect(payload.prompt).toContain("preserve the architecture");
     expect(payload.prompt).toContain("generative sound-effect guidance");

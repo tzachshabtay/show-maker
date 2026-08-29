@@ -53,6 +53,14 @@ export interface ProviderMediaReference {
   cueStartSeconds?: number[];
 }
 
+export interface ProviderNativeDialogueCue {
+  speaker: string;
+  text: string;
+  direction?: string;
+  startSeconds: number;
+  endSeconds: number;
+}
+
 export interface ProviderGenerationRequest {
   purpose: GeneratorPurpose;
   prompt: string;
@@ -68,6 +76,7 @@ export interface ProviderGenerationRequest {
   durationSeconds?: number;
   allowMusic?: boolean;
   audioMode?: "exact" | "native";
+  nativeDialogue?: ProviderNativeDialogueCue[];
   voiceId?: string;
   speechText?: string;
   direction?: string;

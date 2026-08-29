@@ -91,6 +91,8 @@ export interface MediaCandidate {
   fileName?: string;
   mimeType?: string;
   byteLength?: number;
+  /** Duration of the original local asset before any provider-only padding or conversion. */
+  sourceDurationSeconds?: number;
   errorMessage?: string;
   provider?: {
     id: string;
@@ -189,6 +191,8 @@ export interface StoryboardBeat extends BaseEntity {
 export interface Scene extends BaseEntity {
   kind: "scene";
   prompt: PromptValue;
+  /** Optional native soundtrack direction; absent on projects saved before native audio directing. */
+  nativeSoundDesign?: PromptValue;
   durationSeconds: number;
   allowMusic: boolean;
   /** Optional for projects created before exact referenced-audio mixing. */

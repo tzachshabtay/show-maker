@@ -130,6 +130,13 @@ export interface GenerationRequest {
   durationSeconds?: number;
   allowMusic?: boolean;
   audioMode?: "exact" | "native";
+  nativeDialogue?: Array<{
+    speaker: string;
+    text: string;
+    direction?: string;
+    startSeconds: number;
+    endSeconds: number;
+  }>;
   voiceId?: string;
   speechText?: string;
   direction?: string;
@@ -1518,6 +1525,121 @@ const sceneExplorationBriefs = [
   "Bold coverage: pursue the most cinematic credible staging allowed by the brief, with a distinct composition and progression of action.",
 ] as const;
 
+interface NormalizedNativeDialogueCue {
+  speaker: string;
+  text: string;
+  direction?: string;
+  startSeconds: number;
+  endSeconds: number;
+}
+
+function compactNativeDialogueField(
+  value: unknown,
+  label: string,
+  maxLength: number,
+) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new HttpError(`Every native dialogue cue needs ${label}.`);
+  }
+  const normalized = value.trim().replace(/\s+/gu, " ");
+  if (normalized.length > maxLength) {
+    throw new HttpError(`A native dialogue cue ${label} is too long.`);
+  }
+  return normalized;
+}
+
+function normalizedNativeDialogueCues(
+  request: GenerationRequest,
+): NormalizedNativeDialogueCue[] {
+  if (request.audioMode !== "native" || request.nativeDialogue === undefined) {
+    return [];
+  }
+  if (!Array.isArray(request.nativeDialogue) || request.nativeDialogue.length > 32) {
+    throw new HttpError("A scene can contain at most 32 native dialogue cues.");
+  }
+  const sceneDuration = request.durationSeconds ?? 0;
+  const cues = request.nativeDialogue.map((rawCue) => {
+    const startSeconds = Number(rawCue?.startSeconds);
+    const endSeconds = Number(rawCue?.endSeconds);
+    if (
+      !Number.isFinite(startSeconds) ||
+      !Number.isFinite(endSeconds) ||
+      startSeconds < 0 ||
+      endSeconds <= startSeconds ||
+      endSeconds > sceneDuration + 0.001
+    ) {
+      throw new HttpError(
+        "Every native dialogue cue must have a valid time range inside the scene.",
+      );
+    }
+    const direction = typeof rawCue?.direction === "string" && rawCue.direction.trim()
+      ? compactNativeDialogueField(rawCue.direction, "direction", 400)
+      : undefined;
+    const roundedStart = Math.round(startSeconds * 1000) / 1000;
+    const roundedEnd = Math.round(endSeconds * 1000) / 1000;
+    if (roundedEnd <= roundedStart || roundedEnd > sceneDuration) {
+      throw new HttpError(
+        "Every native dialogue cue must remain a valid scene interval after millisecond rounding.",
+      );
+    }
+    return {
+      speaker: compactNativeDialogueField(rawCue?.speaker, "a speaker", 120),
+      text: compactNativeDialogueField(rawCue?.text, "spoken text", 700),
+      ...(direction ? { direction } : {}),
+      startSeconds: roundedStart,
+      endSeconds: roundedEnd,
+    };
+  }).sort((left, right) => left.startSeconds - right.startSeconds);
+  cues.forEach((cue, index) => {
+    const previous = cues[index - 1];
+    if (previous && cue.startSeconds < previous.endSeconds) {
+      throw new HttpError(
+        "Native dialogue cues cannot overlap; give each speaker a distinct time window.",
+      );
+    }
+  });
+  return cues;
+}
+
+function seedanceDialogueSyntax(value: string) {
+  return value.replace(/[{}]/gu, (character) => character === "{" ? "(" : ")");
+}
+
+function composeNativeAudioPlan(
+  request: GenerationRequest,
+  language: string,
+) {
+  if (request.audioMode !== "native") return undefined;
+  const cues = normalizedNativeDialogueCues(request);
+  const lines = cues.map((cue) => {
+    const voiceReference = request.mediaReferences?.find((reference) =>
+      reference.role.toLowerCase().replace(/[_-]+/g, " ").includes("voice") &&
+      reference.name === `${cue.speaker} native voice anchor`
+    );
+    const direction = cue.direction
+      ? ` Delivery: ${seedanceDialogueSyntax(cue.direction)}.`
+      : "";
+    const voiceDirection = voiceReference
+      ? ` Use the supplied voice-timbre reference named “${voiceReference.name}” only for this speaker's vocal identity; ignore its recorded words and timing.`
+      : "";
+    return [
+      `${cue.startSeconds.toFixed(3)}-${cue.endSeconds.toFixed(3)}s — ONLY ${cue.speaker} speaks in ${language}: {${seedanceDialogueSyntax(cue.text)}}.${direction}${voiceDirection}`,
+      "Every other character is silent with a closed, still mouth; show natural lip movement only on the named speaker.",
+    ].join(" ");
+  });
+  return [
+    "Native soundtrack plan — generate picture, speech, mouth motion, ambience, foley, and physical sound effects jointly in one pass.",
+    request.languageCode === "he"
+      ? "כל הדיאלוג חייב להיאמר בעברית ישראלית טבעית וברורה, בדיוק במילים שבין הסוגריים המסולסלים. אין לתרגם, לנסח מחדש, להוסיף או להמציא מילים."
+      : "All dialogue must be natural, intelligible English using exactly the words inside braces. Do not translate, paraphrase, add, or invent words.",
+    lines.length
+      ? `Authoritative timed dialogue script:\n${lines.join("\n")}`
+      : "There is no authorized dialogue script. Do not invent speech, singing, muttering, or pseudo-language.",
+    "Sound design is mandatory: render every audible event requested in the scene brief or storyboard as a clear, synchronized diegetic effect <like this>, together with continuous room tone, environmental ambience, and action-appropriate foley. Keep effects and ambience audible under speech; dialogue must not erase them.",
+    "Treat any section labeled 'Mandatory native sound design' as compulsory, timestamp-aware soundtrack direction. When it names a supplied sound-effect reference, preserve that effect's recognizable sonic identity and synchronize it to its visible cause.",
+  ].join("\n");
+}
+
 export function composeSeedancePrompt(
   request: GenerationRequest,
   optionIndex: number,
@@ -1531,18 +1653,19 @@ export function composeSeedancePrompt(
   const language = request.languageCode === "he" ? "Hebrew (Israel)" : "English";
   const assemblePrompt = (mediaReferenceInstructions: string | undefined) =>
     [
+      mediaReferenceInstructions,
       "Create one continuous, polished television scene clip.",
       `Scene and director brief:\n${requirePrompt(request.prompt, 3)}`,
       style ? `Shared show style:\n${style}` : undefined,
       references?.length
         ? `Project references and continuity notes:\n${references.join("\n\n")}`
         : undefined,
-      mediaReferenceInstructions,
       exactAudioMode
         ? hasExactAudioReferences
           ? "Exact audio post-production: generate silent visuals and animate every named speaker, action, and mouth movement to the timing of the corresponding exact audio reference. Show Maker will place those original recordings into the final soundtrack. Do not invent extra dialogue, singing, vocalizations, or unrelated mouth movements."
           : "Exact audio post-production: generate silent visuals with no synthesized soundtrack. Show Maker will add any final soundtrack separately. Do not invent dialogue, singing, vocalizations, or unrelated mouth movements."
         : undefined,
+      composeNativeAudioPlan(request, language),
       exactAudioMode
         ? `Dialogue and lip-sync language: ${language}. Animate the supplied wording and recordings as natural ${language}, but synthesize no replacement speech or pseudo-language.`
         : `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,

@@ -16,6 +16,7 @@ import type {
 } from "../domain/model";
 import {
   exactAudioCueStarts,
+  nativeDialogueCues,
   orderedImagePromptReferences,
   previousStoryboardBeatContext,
   referenceText,
@@ -334,8 +335,153 @@ describe("storyboard generation references", () => {
     expect(prepared).not.toContain(`@${option.label}`);
 
     const nativePrepared = scenePromptWithExactDialogue(show, prompt, [option], false);
-    expect(nativePrepared).toContain("[Requested dialogue — Rachel: “Hold your positions.”]");
+    expect(nativePrepared).toContain(
+      "[Rachel speaks here; use this speaker's line from the authoritative timed native-dialogue script]",
+    );
+    expect(nativePrepared).not.toContain("{Hold your positions.}");
     expect(nativePrepared).not.toContain("[Exact dialogue");
+  });
+
+  it("keeps each non-dialogue reference at its inline position as natural provider language", () => {
+    const show = createShow("Inline scene references");
+    const scene = createEntity("scenes", 1);
+    const location = createEntity("locations", 1);
+    if (scene.kind !== "scene" || location.kind !== "location") {
+      throw new Error("Expected a scene and location");
+    }
+    location.name = "Command bridge";
+    location.generator = selectedSlot(
+      "location-image",
+      "A circular command bridge.",
+    ).slot;
+    show.common.locations.push(location);
+    show.common.scenes.push(scene);
+    const option: ReferenceOption = {
+      id: `slot:${location.generator.id}`,
+      stableTargetId: location.generator.id,
+      label: location.name,
+      detail: "Selected image",
+      path: ["Common", "Locations", location.name],
+      mediaKind: "image",
+      available: true,
+      scope: "common",
+    };
+    const prepared = scenePromptWithExactDialogue(show, {
+      text: `The captain enters @${option.label} and looks around.`,
+      referenceIds: [option.id],
+      referenceAttachments: [{ id: option.id, label: option.label }],
+    }, [option], false);
+
+    expect(prepared).toContain(
+      "(matching the supplied location reference 'Command bridge')",
+    );
+    expect(prepared).not.toContain("@Command bridge");
+  });
+
+  it("allocates one crowded native beat proportionally to measured take durations", () => {
+    const show = createShow("Native speaker timeline");
+    const rachel = createEntity("characters", 1);
+    const uri = createEntity("characters", 2);
+    const scene = createEntity("scenes", 1);
+    if (
+      rachel.kind !== "character" ||
+      uri.kind !== "character" ||
+      scene.kind !== "scene"
+    ) throw new Error("Expected characters and scene");
+    rachel.name = "Rachel";
+    uri.name = "Uri";
+    show.common.characters.push(rachel, uri);
+    scene.audioMode = "native";
+    scene.durationSeconds = 6;
+    scene.generationMode = "storyboard";
+
+    const rachelLine = createDialogueLine(1);
+    rachelLine.characterId = rachel.id;
+    rachelLine.spokenText.text = "תחזיקו חזק";
+    const selectedRachel = selectedSlot(
+      "dialogue-audio",
+      rachelLine.spokenText.text,
+      "audio",
+    );
+    selectedRachel.candidate.provider = {
+      id: "elevenlabs",
+      model: "eleven_multilingual_v2",
+      durationSeconds: 6.64,
+    };
+    rachelLine.generator = selectedRachel.slot;
+
+    const uriLine = createDialogueLine(2);
+    uriLine.characterId = uri.id;
+    uriLine.spokenText.text = "אני מפעיל את המנועים";
+    const selectedUri = selectedSlot(
+      "dialogue-audio",
+      uriLine.spokenText.text,
+      "audio",
+    );
+    selectedUri.candidate.provider = {
+      id: "elevenlabs",
+      model: "eleven_multilingual_v2",
+      durationSeconds: 1.76,
+    };
+    uriLine.generator = selectedUri.slot;
+    scene.dialogueLines.push(rachelLine, uriLine);
+
+    const options: ReferenceOption[] = [rachelLine, uriLine].map((line) => ({
+      id: `slot:${line.generator.id}`,
+      stableTargetId: line.generator.id,
+      label: line.spokenText.text,
+      detail: "Selected audio",
+      path: ["Common", "Scenes", scene.name, "Dialog lines"],
+      mediaKind: "audio" as const,
+      available: true,
+      scope: "common" as const,
+    }));
+    scene.storyboard = [
+      createStoryboardBeat(1, 6, {
+        text: `Rachel delivers @${rachelLine.spokenText.text}, then Uri delivers @${uriLine.spokenText.text}`,
+        referenceIds: options.map((option) => option.id),
+        referenceAttachments: [
+          { id: options[0]!.id, label: rachelLine.spokenText.text },
+          { id: options[1]!.id, label: uriLine.spokenText.text },
+        ],
+      }),
+    ];
+    show.common.scenes.push(scene);
+
+    expect(nativeDialogueCues(show, scene.generator, scene.prompt, options)).toEqual([
+      expect.objectContaining({
+        speaker: "Rachel",
+        text: rachelLine.spokenText.text,
+        startSeconds: 0,
+        endSeconds: 4.743,
+        selectedTakeDurationSeconds: 6.64,
+      }),
+      expect.objectContaining({
+        speaker: "Uri",
+        text: uriLine.spokenText.text,
+        startSeconds: 4.743,
+        endSeconds: 6,
+        selectedTakeDurationSeconds: 1.76,
+      }),
+    ]);
+    rachelLine.cueStartSeconds = 0.5;
+    const explicitlyStarted = nativeDialogueCues(
+      show,
+      scene.generator,
+      scene.prompt,
+      options,
+    );
+    expect(explicitlyStarted[0]).toMatchObject({
+      speaker: "Rachel",
+      startSeconds: 0.5,
+      endSeconds: 5.243,
+    });
+    expect(explicitlyStarted[1]).toMatchObject({
+      speaker: "Uri",
+      startSeconds: 5.243,
+      endSeconds: 6,
+    });
+    expect(exactAudioCueStarts(show, scene.generator, scene.prompt, options).size).toBe(0);
   });
 
   it("uses the selected recording snapshot after the editable line is changed", () => {

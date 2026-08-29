@@ -53,3 +53,26 @@ export function composeStoryboardPrompt(
     ...(referenceAttachments.length ? { referenceAttachments } : {}),
   };
 }
+
+export function composeNativeSoundDesignPrompt(
+  scenePrompt: PromptValue,
+  soundDesign: PromptValue | undefined,
+): PromptValue {
+  const direction = soundDesign?.text.trim();
+  if (!direction) return scenePrompt;
+  const referenceAttachments = [
+    ...(scenePrompt.referenceAttachments ?? []),
+    ...(soundDesign?.referenceAttachments ?? []),
+  ].map((attachment) => ({ ...attachment }));
+  return {
+    text: [
+      scenePrompt.text.trim(),
+      `Mandatory native sound design (clearly audible and synchronized):\n${direction}`,
+    ].filter(Boolean).join("\n\n"),
+    referenceIds: Array.from(new Set([
+      ...scenePrompt.referenceIds,
+      ...(soundDesign?.referenceIds ?? []),
+    ])),
+    ...(referenceAttachments.length ? { referenceAttachments } : {}),
+  };
+}
