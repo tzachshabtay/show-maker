@@ -9,9 +9,11 @@ import type {
   GeneratorPurpose,
   GeneratorSlot,
   MediaCandidate,
+  ReferenceOption,
   ShowConfig,
 } from "../domain/model";
 import {
+  orderedImagePromptReferences,
   referenceText,
   seedanceChannelForShow,
   seedanceReferenceDescription,
@@ -64,6 +66,45 @@ describe("Seedance request configuration", () => {
 });
 
 describe("storyboard generation references", () => {
+  it("repairs legacy length-sorted IDs into visible beat order", () => {
+    const optionEntries: Array<[string, string]> = [
+      ["captain", "Captain"],
+      ["uri", "Uri"],
+      ["nathan", "Nathan the science officer"],
+    ];
+    const options: ReferenceOption[] = optionEntries.map(([id, label]) => ({
+      id: `slot:${id}`,
+      stableTargetId: id,
+      label,
+      detail: "Selected image",
+      path: ["Common", "Characters", label],
+      mediaKind: "image" as const,
+      available: true,
+      scope: "common" as const,
+    }));
+    const prompt = {
+      text:
+        "@Captain sits in the center, @Uri is beside him, and @Nathan the science officer remains behind them.",
+      // This is the broken order produced by the old longest-token-first planner.
+      referenceIds: ["slot:nathan", "slot:captain", "slot:uri"],
+      referenceAttachments: [
+        { id: "slot:captain", label: "Captain" },
+        { id: "slot:uri", label: "Uri" },
+        { id: "slot:nathan", label: "Nathan the science officer" },
+      ],
+    };
+
+    expect(orderedImagePromptReferences(
+      prompt,
+      { text: "", referenceIds: [] },
+      options,
+    )).toEqual([
+      { id: "slot:captain", promptToken: "@Captain" },
+      { id: "slot:uri", promptToken: "@Uri" },
+      { id: "slot:nathan", promptToken: "@Nathan the science officer" },
+    ]);
+  });
+
   it("does not repeat implicit storyboard beat prompts as generic reference text", () => {
     const show = createShow("Storyboard references");
     const storyboard = selectedSlot(
@@ -128,5 +169,40 @@ describe("storyboard generation references", () => {
         [],
       ),
     ).toEqual(["The dog waits beside the red front door."]);
+  });
+
+  it("labels selected concept notes with the same @ reference name", () => {
+    const show = createShow("Named reference notes");
+    const character = selectedSlot("character-sheet", "A calm navigator.");
+    character.candidate.provider = {
+      id: "openai",
+      model: "gpt-image-2",
+      conceptTitle: "Focused pilot",
+      conceptBrief: "A bald pilot in a navy uniform.",
+    };
+    const option: ReferenceOption = {
+      id: `slot:${character.slot.id}`,
+      stableTargetId: character.slot.id,
+      label: "Uri sheet",
+      detail: "Selected image",
+      path: ["Common", "Characters", "Uri"],
+      mediaKind: "image",
+      available: true,
+      scope: "common",
+    };
+
+    expect(referenceText(
+      show,
+      {
+        text: "@Uri sheet stands beside the captain.",
+        referenceIds: [option.id],
+        referenceAttachments: [{ id: option.id, label: option.label }],
+      },
+      [character.slot],
+      [option],
+    )).toEqual([
+      "Reference notes for @Uri sheet: Selected visual concept (Focused pilot): A bald pilot in a navy uniform.",
+      "Reference notes for @Uri sheet: A calm navigator.",
+    ]);
   });
 });

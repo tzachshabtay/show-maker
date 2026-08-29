@@ -32,6 +32,8 @@ export interface ProviderStatus {
 
 export interface GenerationReferencePayload {
   name: string;
+  /** Exact inline @ token when the image was attached from a prompt. */
+  promptToken?: string;
   mimeType: string;
   dataBase64: string;
   role: GenerationReferenceRole;

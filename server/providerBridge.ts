@@ -79,6 +79,8 @@ type GeneratorPurpose =
 
 interface ProviderReference {
   name: string;
+  /** Exact inline @ token attached to this image, when one exists. */
+  promptToken?: string;
   mimeType: string;
   dataBase64: string;
   role: "style" | "character-identity" | "continuity" | "content";
@@ -1166,26 +1168,43 @@ const purposeVariationFocus: Partial<Record<GeneratorPurpose, string>> = {
     "Keep all supplied identities and continuity exact, while making each option a genuinely different, brief-faithful opening-frame composition through camera placement, lens feel, blocking, depth, and lighting choices the beat leaves unspecified.",
 };
 
+function displayVisualReferenceLabel(reference: ProviderReference) {
+  const value = reference.promptToken?.trim() || reference.name.trim() || "unnamed reference";
+  return value
+    .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+    .replace(/\s{2,}/gu, " ")
+    .slice(0, 220);
+}
+
+function visualReferenceInstruction(reference: ProviderReference) {
+  const label = displayVisualReferenceLabel(reference);
+  if (reference.role === "style") {
+    return "Use only its rendering medium, lighting, texture, and overall art direction. Never copy a depicted person's face, body, hair, or costume from this style reference.";
+  }
+  if (reference.role === "character-identity") {
+    return `This is the exact visual identity for ${label}. Preserve that person's face, body, apparent age, hair, costume, and recognizable traits, and use this image only for that named character.`;
+  }
+  if (reference.role === "continuity") {
+    return "Preserve this named location, object, or prior frame's recognizable design, proportions, layout, and continuity.";
+  }
+  return "Use this named costume, prop, place, or visual element as story content. Do not copy the face, body, hair, age, or identity of a person incidentally shown in it.";
+}
+
 function referenceRoleContract(request: GenerationRequest) {
-  const styleCount = request.references?.filter((reference) => reference.role === "style").length ?? 0;
-  const identityCount = request.references?.filter((reference) => reference.role === "character-identity").length ?? 0;
-  const continuityCount = request.references?.filter((reference) => reference.role === "continuity").length ?? 0;
-  const contentCount = request.references?.filter((reference) => reference.role === "content").length ?? 0;
-  if (!styleCount && !identityCount && !continuityCount && !contentCount) return undefined;
+  const references = request.references ?? [];
+  if (!references.length) return undefined;
+  const identityCount = references.filter(
+    (reference) => reference.role === "character-identity",
+  ).length;
   return [
-    "Reference image contract:",
-    styleCount
-      ? `${styleCount} input${styleCount === 1 ? " is" : "s are"} named style-*: use only their rendering medium, lighting, texture, and overall art direction. Never copy a depicted person's face, body, hair, or costume from a style reference.`
+    "Exact reference-image manifest (the numbering below is the exact image[] upload order):",
+    ...references.map((reference, index) =>
+      `Input image ${index + 1} — “${displayVisualReferenceLabel(reference)}” [${reference.role}]: ${visualReferenceInstruction(reference)}`,
+    ),
+    identityCount > 1
+      ? "Each named character-identity input represents a different character unless the subject brief explicitly says otherwise. Bind every @name only to its matching numbered input. Never swap, merge, average, duplicate, or substitute identities. Follow foreground/background, seat, side, and other blocking assignments exactly; never promote a background character into another named character's position."
       : undefined,
-    identityCount
-      ? `${identityCount} input${identityCount === 1 ? " is" : "s are"} named character-identity-*: preserve that exact person's face, body, age, hair, and recognizable identity.`
-      : undefined,
-    continuityCount
-      ? `${continuityCount} input${continuityCount === 1 ? " is" : "s are"} named continuity-*: preserve the referenced location or object's recognizable design and proportions.`
-      : undefined,
-    contentCount
-      ? `${contentCount} input${contentCount === 1 ? " is" : "s are"} named content-*: use the referenced costume, prop, place, or visual element as story content. Do not copy the face, body, hair, age, or identity of a person incidentally shown in a content reference.`
-      : undefined,
+    "Use every input only for its stated role. The manifest and explicit subject brief are authoritative even when filenames, project notes, or incidental people in another reference could be ambiguous.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -1700,19 +1719,35 @@ function prepareStoryboardPlanRequest(value: StoryboardPlanRequest): PreparedSto
     referenceIdsByToken.set(token, ids);
   }
 
-  let maskedPrompt = prompt;
-  const placeholders: StoryboardReferencePlaceholder[] = [];
-  const tokenGroups = Array.from(referenceIdsByToken.entries()).sort(
-    ([left], [right]) => right.length - left.length || left.localeCompare(right),
+  // The longest token must win when labels overlap, but placeholder numbering
+  // and the eventual image upload order should follow the scene itself—not
+  // token length. A combined longest-first matcher gives us both guarantees.
+  const tokensByLength = Array.from(referenceIdsByToken.keys()).sort(
+    (left, right) => right.length - left.length || left.localeCompare(right),
   );
-  for (const [token, referenceIds] of tokenGroups) {
-    let found = false;
-    const placeholder = `[[SHOW_MAKER_REFERENCE_${placeholders.length + 1}]]`;
-    maskedPrompt = maskedPrompt.replace(storyboardReferenceExpression(token), () => {
-      found = true;
-      return placeholder;
-    });
-    if (found) placeholders.push({ placeholder, token, referenceIds });
+  const tokenMatcher = tokensByLength.length
+    ? new RegExp(
+        `(?:${tokensByLength.map(escapeStoryboardRegExp).join("|")})(?=$|[\\s.,!?;:…)}\\]])`,
+        "gu",
+      )
+    : undefined;
+  const orderedTokens = tokenMatcher
+    ? Array.from(prompt.matchAll(tokenMatcher), (match) => match[0])
+        .filter((token, index, all) => all.indexOf(token) === index)
+    : [];
+  const placeholders = orderedTokens.map((token, index) => ({
+    placeholder: `[[SHOW_MAKER_REFERENCE_${index + 1}]]`,
+    token,
+    referenceIds: referenceIdsByToken.get(token) ?? [],
+  }));
+  let maskedPrompt = prompt;
+  for (const reference of [...placeholders].sort(
+    (left, right) => right.token.length - left.token.length,
+  )) {
+    maskedPrompt = maskedPrompt.replace(
+      storyboardReferenceExpression(reference.token),
+      reference.placeholder,
+    );
   }
 
   return {
@@ -1849,8 +1884,14 @@ export function parseStoryboardPlanResponse(
       throw new Error("OpenAI returned an unusable storyboard beat prompt.");
     }
     const referenceIds: string[] = [];
-    for (const reference of prepared.placeholders) {
-      if (!prompt.includes(reference.placeholder)) continue;
+    const beatReferences = prepared.placeholders
+      .map((reference) => ({
+        reference,
+        position: prompt.indexOf(reference.placeholder),
+      }))
+      .filter((entry) => entry.position >= 0)
+      .sort((left, right) => left.position - right.position);
+    for (const { reference } of beatReferences) {
       usedPlaceholders.add(reference.placeholder);
       for (const id of reference.referenceIds) {
         if (!referenceIds.includes(id)) referenceIds.push(id);

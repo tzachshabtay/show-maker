@@ -152,6 +152,57 @@ describe("visual concept exploration", () => {
     expect(prompt).toContain("option 2 of 3");
   });
 
+  it("binds every named storyboard character to its exact uploaded image", () => {
+    const prompt = composeVisualPrompt(
+      {
+        purpose: "storyboard-image",
+        prompt:
+          "@Captain sits in the center, with @Rachel and @Uri beside him; @Nathan remains in the background.",
+        references: [
+          {
+            name: "Captain sheet",
+            promptToken: "@Captain",
+            mimeType: "image/png",
+            dataBase64: "unused-in-prompt-test",
+            role: "character-identity",
+          },
+          {
+            name: "Rachel sheet",
+            promptToken: "@Rachel",
+            mimeType: "image/png",
+            dataBase64: "unused-in-prompt-test",
+            role: "character-identity",
+          },
+          {
+            name: "Uri sheet",
+            promptToken: "@Uri",
+            mimeType: "image/png",
+            dataBase64: "unused-in-prompt-test",
+            role: "character-identity",
+          },
+          {
+            name: "Nathan sheet",
+            promptToken: "@Nathan",
+            mimeType: "image/png",
+            dataBase64: "unused-in-prompt-test",
+            role: "character-identity",
+          },
+        ],
+        optionCount: 3,
+        totalOptionCount: 3,
+      },
+      0,
+    );
+
+    expect(prompt).toContain("Input image 1 — “@Captain” [character-identity]");
+    expect(prompt).toContain("Input image 2 — “@Rachel” [character-identity]");
+    expect(prompt).toContain("Input image 3 — “@Uri” [character-identity]");
+    expect(prompt).toContain("Input image 4 — “@Nathan” [character-identity]");
+    expect(prompt).toContain("exact image[] upload order");
+    expect(prompt).toContain("Never swap, merge, average, duplicate, or substitute identities");
+    expect(prompt).toContain("never promote a background character");
+  });
+
   it("accepts a prompt-specific plan with an empty locked-facts summary", () => {
     const identityAxisCodes = [
       {
@@ -331,6 +382,39 @@ describe("storyboard planning", () => {
       durationSeconds: 4,
       prompt: "@Bridge appears through the window.",
       referenceIds: ["slot:bridge-location", "text:bridge-description"],
+    }]);
+  });
+
+  it("keeps beat references in prompt order instead of sorting them by token length", () => {
+    const request = {
+      prompt:
+        "@Captain sits in the center, @Uri is beside him, and @Nathan the science officer remains behind them.",
+      durationSeconds: 6,
+      languageCode: "en" as const,
+      references: [
+        { id: "slot:captain", token: "@Captain" },
+        { id: "slot:uri", token: "@Uri" },
+        { id: "slot:nathan", token: "@Nathan the science officer" },
+      ],
+    };
+
+    expect(parseStoryboardPlanResponse(
+      {
+        status: "completed",
+        output_text: JSON.stringify({
+          beats: [{
+            durationSeconds: 6,
+            prompt:
+              "[[SHOW_MAKER_REFERENCE_1]] sits in the center, [[SHOW_MAKER_REFERENCE_2]] is beside him, and [[SHOW_MAKER_REFERENCE_3]] remains behind them.",
+          }],
+        }),
+      },
+      request,
+    )).toEqual([{
+      durationSeconds: 6,
+      prompt:
+        "@Captain sits in the center, @Uri is beside him, and @Nathan the science officer remains behind them.",
+      referenceIds: ["slot:captain", "slot:uri", "slot:nathan"],
     }]);
   });
 

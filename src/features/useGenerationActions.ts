@@ -18,6 +18,7 @@ import {
 import {
   imageReferenceRole,
   mediaReferenceRole,
+  promptReferenceOccurrences,
   selectedCandidate,
   stripAttachedReferenceTokens,
 } from "../domain/references";
@@ -70,34 +71,75 @@ async function referencePayload(
   blobId: string,
   name: string,
   role: GenerationReferencePayload["role"],
+  promptToken?: string,
 ): Promise<GenerationReferencePayload | undefined> {
   const blob = await loadMediaBlob(blobId);
   if (!blob || !blob.type.startsWith("image/")) return undefined;
   return {
     name,
+    promptToken,
     mimeType: blob.type,
     dataBase64: await blobToBase64(blob),
     role,
   };
 }
 
+export function orderedImagePromptReferences(
+  prompt: PromptValue,
+  stylePrompt: PromptValue,
+  referenceOptions: ReferenceOption[],
+) {
+  const references: Array<{ id: string; promptToken?: string }> = [];
+  for (const sourcePrompt of [prompt, stylePrompt]) {
+    const occurrences = promptReferenceOccurrences(sourcePrompt, referenceOptions);
+    const representedIds = new Set<string>();
+    for (const occurrence of occurrences) {
+      if (!occurrence.attachment.id.startsWith("slot:")) continue;
+      references.push({
+        id: occurrence.attachment.id,
+        promptToken: occurrence.token,
+      });
+      representedIds.add(occurrence.attachment.id);
+    }
+    for (const id of sourcePrompt.referenceIds) {
+      if (id.startsWith("slot:") && !representedIds.has(id)) {
+        references.push({ id });
+      }
+    }
+  }
+  return references;
+}
+
 async function resolveImageReferences(
   show: ShowProject,
   slot: GeneratorSlot,
   prompt: PromptValue,
+  referenceOptions: ReferenceOption[],
 ) {
   if (slot.mediaKind !== "image") return [];
   const context = findGenerationContext(show, slot.id);
   const references: GenerationReferencePayload[] = [];
   const usedBlobIds = new Set<string>();
 
-  const addSlotReference = async (referencedSlot: GeneratorSlot, implicit: boolean) => {
+  const addSlotReference = async (
+    referencedSlot: GeneratorSlot,
+    implicit: boolean,
+    promptToken?: string,
+  ) => {
     const candidate = referencedSlot ? selectedCandidate(referencedSlot) : undefined;
     if (!candidate?.blobId || usedBlobIds.has(candidate.blobId)) return;
+    const option = referenceOptions.find(
+      (reference) => reference.id === `slot:${referencedSlot.id}`,
+    );
+    const exactPromptToken = promptToken?.trim() || undefined;
+    const name = exactPromptToken?.startsWith("@")
+      ? exactPromptToken.slice(1)
+      : option?.label ?? candidate.fileName ?? candidate.label;
     const payload = await referencePayload(
       candidate.blobId,
-      candidate.fileName ?? candidate.label,
+      name,
       imageReferenceRole(slot, referencedSlot, implicit),
+      exactPromptToken,
     );
     if (payload) {
       references.push(payload);
@@ -108,15 +150,24 @@ async function resolveImageReferences(
   for (const referencedSlot of context?.implicitReferenceSlots ?? []) {
     await addSlotReference(referencedSlot, true);
   }
-  const explicitSlotIds = [
-    ...show.config.stylePrompt.referenceIds,
-    ...prompt.referenceIds,
-  ]
-    .filter((id) => id.startsWith("slot:"))
-    .map((id) => id.slice(5));
-  for (const referencedSlotId of new Set(explicitSlotIds)) {
+
+  // Persisted storyboard referenceIds created before this fix may be ordered by
+  // @-token length rather than by their position in the beat. Re-resolve the
+  // concrete occurrences so existing storyboards upload people in prompt order.
+  const explicitReferences = orderedImagePromptReferences(
+    prompt,
+    show.config.stylePrompt,
+    referenceOptions,
+  );
+  const usedSlotIds = new Set<string>();
+  for (const reference of explicitReferences) {
+    const referencedSlotId = reference.id.slice(5);
+    if (usedSlotIds.has(referencedSlotId)) continue;
+    usedSlotIds.add(referencedSlotId);
     const referencedSlot = findGeneratorSlot(show, referencedSlotId);
-    if (referencedSlot) await addSlotReference(referencedSlot, false);
+    if (referencedSlot) {
+      await addSlotReference(referencedSlot, false, reference.promptToken);
+    }
   }
 
   for (const styleReference of show.config.styleReferences) {
@@ -280,6 +331,7 @@ export function referenceText(
   implicitSlots: GeneratorSlot[] = [],
   referenceOptions: ReferenceOption[] = [],
 ) {
+  const promptOccurrences = promptReferenceOccurrences(prompt, referenceOptions);
   const values = prompt.referenceIds
     .filter((id) => id.startsWith("text:"))
     .map((id) => resolvePromptReference(show, id))
@@ -290,10 +342,17 @@ export function referenceText(
       .filter((slot) => slot.purpose === "storyboard-image")
       .map((slot) => slot.id),
   );
+  const orderedSlotReferenceIds = promptOccurrences
+    .map((occurrence) => occurrence.attachment.id)
+    .filter((id) => id.startsWith("slot:"));
+  for (const id of prompt.referenceIds) {
+    if (id.startsWith("slot:") && !orderedSlotReferenceIds.includes(id)) {
+      orderedSlotReferenceIds.push(id);
+    }
+  }
   const referencedSlots = [
     ...implicitSlots,
-    ...prompt.referenceIds
-      .filter((id) => id.startsWith("slot:"))
+    ...orderedSlotReferenceIds
       .map((id) => findGeneratorSlot(show, id.slice(5)))
       .filter((slot): slot is GeneratorSlot => Boolean(slot)),
   ];
@@ -303,9 +362,19 @@ export function referenceText(
     // otherwise valid storyboards over Seedance's prompt limit.
     if (implicitStoryboardSlotIds.has(slot.id)) continue;
     const candidate = selectedCandidate(slot);
+    const option = referenceOptions.find(
+      (reference) => reference.id === `slot:${slot.id}`,
+    );
+    const promptToken = promptOccurrences.find(
+      (occurrence) => occurrence.attachment.id === `slot:${slot.id}`,
+    )?.token;
+    const referenceToken = promptToken ?? (option ? `@${option.label}` : undefined);
+    const notePrefix = referenceToken
+      ? `Reference notes for ${referenceToken}: `
+      : "";
     if (candidate?.provider?.conceptBrief) {
       values.push(
-        `Selected visual concept${candidate.provider.conceptTitle ? ` (${candidate.provider.conceptTitle})` : ""}: ${candidate.provider.conceptBrief}`,
+        `${notePrefix}Selected visual concept${candidate.provider.conceptTitle ? ` (${candidate.provider.conceptTitle})` : ""}: ${candidate.provider.conceptBrief}`,
       );
     }
     const sourceDescription = candidate?.snapshot
@@ -318,7 +387,7 @@ export function referenceText(
           referenceOptions,
         ).trim()
       : undefined;
-    if (sourceDescription) values.push(sourceDescription);
+    if (sourceDescription) values.push(`${notePrefix}${sourceDescription}`);
     else if (candidate?.fileName || candidate?.label) {
       values.push(`Selected project reference: ${candidate.fileName ?? candidate.label}`);
     }
@@ -409,6 +478,7 @@ export function useGenerationActions(showId: string) {
           currentShow,
           currentSlot,
           prompt,
+          referenceOptions,
         );
         const mediaReferences: ProviderMediaReference[] = [];
         const seedanceSources = await resolveSeedanceReferenceSources(
