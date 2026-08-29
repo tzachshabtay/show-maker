@@ -203,6 +203,32 @@ describe("visual concept exploration", () => {
     expect(prompt).toContain("never promote a background character");
   });
 
+  it("carries previous-beat timing direction on the first continuity image", () => {
+    const prompt = composeVisualPrompt(
+      {
+        purpose: "storyboard-image",
+        prompt: "The captain begins answering while everyone remains seated.",
+        referenceText: [
+          "Immediately preceding storyboard beat (Beat 1), whose described action has completed before the requested frame: everyone takes their assigned seat.",
+        ],
+        references: [{
+          name: "Beat 1 frame",
+          description:
+            "This is the selected OPENING frame of the immediately preceding storyboard beat, not the requested frame. Infer the boundary state after that beat and render the first instant of the CURRENT beat.",
+          mimeType: "image/png",
+          dataBase64: "unused-in-prompt-test",
+          role: "continuity",
+        }],
+      },
+      0,
+    );
+
+    expect(prompt).toContain("Input image 1 — “Beat 1 frame” [continuity]");
+    expect(prompt).toContain("Additional direction: This is the selected OPENING frame");
+    expect(prompt).toContain("whose described action has completed before the requested frame");
+    expect(prompt).toContain("first instant of the CURRENT beat");
+  });
+
   it("accepts a prompt-specific plan with an empty locked-facts summary", () => {
     const identityAxisCodes = [
       {

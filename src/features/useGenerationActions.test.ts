@@ -14,6 +14,7 @@ import type {
 } from "../domain/model";
 import {
   orderedImagePromptReferences,
+  previousStoryboardBeatContext,
   referenceText,
   seedanceChannelForShow,
   seedanceReferenceDescription,
@@ -103,6 +104,37 @@ describe("storyboard generation references", () => {
       { id: "slot:uri", promptToken: "@Uri" },
       { id: "slot:nathan", promptToken: "@Nathan the science officer" },
     ]);
+  });
+
+  it("describes the selected preceding frame as an opening-state continuity anchor", () => {
+    const previous = createStoryboardBeat(1, 4, {
+      text: "The crew finishes taking their assigned seats.",
+      referenceIds: [],
+    });
+    const selected = selectedSlot(
+      "storyboard-image",
+      "An older source prompt captured when the frame was generated.",
+    );
+    previous.generator = selected.slot;
+
+    const context = previousStoryboardBeatContext(previous);
+    expect(context).toContain("The crew finishes taking their assigned seats.");
+    expect(context).not.toContain("An older source prompt");
+    expect(context).toContain("OPENING frame");
+    expect(context).toContain("action has completed");
+    expect(context).toContain("first instant of the CURRENT beat");
+    expect(context).toContain("Do not replay the preceding opening or action");
+
+    previous.prompt.text = "";
+    expect(previousStoryboardBeatContext(previous)).toContain(
+      "An older source prompt captured when the frame was generated.",
+    );
+
+    previous.prompt.text = "The crew finishes taking their assigned seats.";
+    previous.generator.selectedCandidateId = undefined;
+    const promptOnlyContext = previousStoryboardBeatContext(previous);
+    expect(promptOnlyContext).toContain("No prior frame was selected");
+    expect(promptOnlyContext).toContain("The crew finishes taking their assigned seats.");
   });
 
   it("does not repeat implicit storyboard beat prompts as generic reference text", () => {

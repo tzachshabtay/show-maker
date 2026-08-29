@@ -81,6 +81,8 @@ interface ProviderReference {
   name: string;
   /** Exact inline @ token attached to this image, when one exists. */
   promptToken?: string;
+  /** Relationship-specific direction for this input image. */
+  description?: string;
   mimeType: string;
   dataBase64: string;
   role: "style" | "character-identity" | "continuity" | "content";
@@ -1176,6 +1178,15 @@ function displayVisualReferenceLabel(reference: ProviderReference) {
     .slice(0, 220);
 }
 
+function displayVisualReferenceDescription(reference: ProviderReference) {
+  const value = reference.description?.trim();
+  if (!value) return undefined;
+  return value
+    .replace(/[\u0000-\u001f\u007f]+/gu, " ")
+    .replace(/\s{2,}/gu, " ")
+    .slice(0, 1000);
+}
+
 function visualReferenceInstruction(reference: ProviderReference) {
   const label = displayVisualReferenceLabel(reference);
   if (reference.role === "style") {
@@ -1198,9 +1209,10 @@ function referenceRoleContract(request: GenerationRequest) {
   ).length;
   return [
     "Exact reference-image manifest (the numbering below is the exact image[] upload order):",
-    ...references.map((reference, index) =>
-      `Input image ${index + 1} — “${displayVisualReferenceLabel(reference)}” [${reference.role}]: ${visualReferenceInstruction(reference)}`,
-    ),
+    ...references.map((reference, index) => {
+      const description = displayVisualReferenceDescription(reference);
+      return `Input image ${index + 1} — “${displayVisualReferenceLabel(reference)}” [${reference.role}]: ${visualReferenceInstruction(reference)}${description ? ` Additional direction: ${description}` : ""}`;
+    }),
     identityCount > 1
       ? "Each named character-identity input represents a different character unless the subject brief explicitly says otherwise. Bind every @name only to its matching numbered input. Never swap, merge, average, duplicate, or substitute identities. Follow foreground/background, seat, side, and other blocking assignments exactly; never promote a background character into another named character's position."
       : undefined,

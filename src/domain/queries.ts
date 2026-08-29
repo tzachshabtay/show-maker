@@ -14,6 +14,7 @@ export interface GenerationContext {
   durationSeconds?: number;
   allowMusic?: boolean;
   storyboard?: StoryboardBeat[];
+  previousStoryboardBeat?: StoryboardBeat;
   implicitReferenceSlots: GeneratorSlot[];
   dialogue?: {
     spokenText: string;
@@ -112,10 +113,14 @@ export function findGenerationContext(
       }
       for (const [index, beat] of scene.storyboard.entries()) {
         if (beat.generator.id === slotId) {
+          const previousStoryboardBeat = scene.storyboard[index - 1];
           return {
             ownerName: `${scene.name} · Storyboard beat ${index + 1}`,
             durationSeconds: beat.durationSeconds,
-            implicitReferenceSlots: [],
+            previousStoryboardBeat,
+            implicitReferenceSlots: previousStoryboardBeat
+              ? [previousStoryboardBeat.generator]
+              : [],
           };
         }
       }

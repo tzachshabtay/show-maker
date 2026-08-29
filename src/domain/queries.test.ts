@@ -93,10 +93,16 @@ describe("scene generation context", () => {
       first.generator.id,
       second.generator.id,
     ]);
+    expect(findGenerationContext(show, first.generator.id)).toMatchObject({
+      ownerName: `${scene.name} · Storyboard beat 1`,
+      durationSeconds: 4,
+      implicitReferenceSlots: [],
+    });
     expect(findGenerationContext(show, second.generator.id)).toMatchObject({
       ownerName: `${scene.name} · Storyboard beat 2`,
       durationSeconds: 6,
-      implicitReferenceSlots: [],
+      previousStoryboardBeat: first,
+      implicitReferenceSlots: [first.generator],
     });
     expect(findGeneratorSlot(show, first.generator.id)).toBe(first.generator);
   });

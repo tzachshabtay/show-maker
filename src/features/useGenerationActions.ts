@@ -7,6 +7,7 @@ import type {
   ReferenceOption,
   SeedanceReferenceChannel,
   ShowProject,
+  StoryboardBeat,
 } from "../domain/model";
 import { createId, nowIso } from "../domain/factories";
 import { generationOptionCount } from "../domain/generationDefaults";
@@ -72,12 +73,14 @@ async function referencePayload(
   name: string,
   role: GenerationReferencePayload["role"],
   promptToken?: string,
+  description?: string,
 ): Promise<GenerationReferencePayload | undefined> {
   const blob = await loadMediaBlob(blobId);
   if (!blob || !blob.type.startsWith("image/")) return undefined;
   return {
     name,
     promptToken,
+    description,
     mimeType: blob.type,
     dataBase64: await blobToBase64(blob),
     role,
@@ -110,6 +113,21 @@ export function orderedImagePromptReferences(
   return references;
 }
 
+export function previousStoryboardBeatContext(
+  beat: StoryboardBeat | undefined,
+) {
+  const selectedFrame = beat ? selectedCandidate(beat.generator) : undefined;
+  const prompt = beat?.prompt.text.trim() || selectedFrame?.snapshot?.prompt.trim();
+  if (!beat || !prompt) return undefined;
+  return [
+    `Immediately preceding storyboard beat (${beat.name}), whose described action has completed before the requested frame:`,
+    prompt,
+    selectedFrame?.blobId
+      ? "The attached selected image is the OPENING frame of that preceding beat, not the requested frame. Use it as the visual source of truth, infer the boundary state after the preceding action has unfolded, and render the first instant of the CURRENT beat before its new action begins. Preserve cast identity, seating and blocking, screen direction, environment layout, wardrobe, lighting, and object placement unless either beat explicitly changes them. Do not replay the preceding opening or action."
+      : "No prior frame was selected when this request was assembled, so use this preceding prompt as narrative continuity. Infer the boundary state after its action has unfolded, then render the first instant of the current beat before its new action begins. Do not replay the preceding beat.",
+  ].join("\n");
+}
+
 async function resolveImageReferences(
   show: ShowProject,
   slot: GeneratorSlot,
@@ -140,6 +158,11 @@ async function resolveImageReferences(
       name,
       imageReferenceRole(slot, referencedSlot, implicit),
       exactPromptToken,
+      slot.purpose === "storyboard-image" &&
+        referencedSlot.purpose === "storyboard-image" &&
+        implicit
+        ? "This is the selected OPENING frame of the immediately preceding storyboard beat, not the requested frame. The preceding beat prompt supplied in the project notes unfolds from this image and is complete before the requested frame. Infer that boundary state, preserve unchanged cast identities, seating and blocking, screen direction, environment layout, wardrobe, lighting, and object placement, and render the first instant of the CURRENT beat before its action begins. Do not replay the preceding beat or advance into the current action."
+        : undefined,
     );
     if (payload) {
       references.push(payload);
@@ -410,6 +433,15 @@ export function useGenerationActions(showId: string) {
       if (!currentSlot) return;
 
       const context = findGenerationContext(currentShow, slotId);
+      if (
+        currentSlot.purpose === "storyboard-image" &&
+        context?.previousStoryboardBeat &&
+        !selectedCandidate(context.previousStoryboardBeat.generator)?.blobId
+      ) {
+        // The UI explains this dependency, and this guard prevents any other
+        // caller from spending on a frame that cannot honor visual continuity.
+        return;
+      }
       const optionCount = generationOptionCount(
         currentShow.config,
         currentSlot.mediaKind,
@@ -507,6 +539,7 @@ export function useGenerationActions(showId: string) {
             ? stripAttachedReferenceTokens(currentShow.config.stylePrompt, referenceOptions)
             : currentShow.config.stylePrompt.text,
           referenceText: Array.from(new Set([
+            previousStoryboardBeatContext(context?.previousStoryboardBeat),
             ...referenceText(
               currentShow,
               prompt,
@@ -519,7 +552,7 @@ export function useGenerationActions(showId: string) {
               [],
               referenceOptions,
             ),
-          ])),
+          ].filter((value): value is string => Boolean(value)))),
           references: imageReferences,
           mediaReferences,
           seedanceChannel: seedanceChannelForShow(currentShow),

@@ -1,4 +1,18 @@
 import type { PromptValue, StoryboardBeat } from "./model";
+import { selectedCandidate } from "./references";
+
+export function initialStoryboardFrameBeatIds(beats: StoryboardBeat[]) {
+  return beats.length ? [beats[0]!.id] : [];
+}
+
+export function storyboardBeatContinuityReady(
+  beats: StoryboardBeat[],
+  index: number,
+) {
+  if (index <= 0) return true;
+  const previousBeat = beats[index - 1];
+  return Boolean(previousBeat && selectedCandidate(previousBeat.generator)?.blobId);
+}
 
 export function storyboardDuration(beats: StoryboardBeat[]) {
   return beats.reduce((total, beat) => total + beat.durationSeconds, 0);

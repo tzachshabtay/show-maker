@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createStoryboardBeat } from "./factories";
 import {
   composeStoryboardPrompt,
+  initialStoryboardFrameBeatIds,
+  storyboardBeatContinuityReady,
   storyboardDuration,
   storyboardTimecode,
   storyboardTimeline,
@@ -45,5 +47,32 @@ describe("storyboard timeline", () => {
       ].join("\n\n"),
       referenceIds: ["slot:dog", "slot:house", "slot:bark", "slot:jungle"],
     });
+  });
+
+  it("starts only the first frame automatically and gates each later beat on the preceding selection", () => {
+    expect(initialStoryboardFrameBeatIds(beats)).toEqual([beats[0]!.id]);
+    expect(storyboardBeatContinuityReady(beats, 0)).toBe(true);
+    expect(storyboardBeatContinuityReady(beats, 1)).toBe(false);
+
+    const selected = {
+      id: "selected-frame",
+      mediaKind: "image" as const,
+      source: "generated" as const,
+      status: "complete" as const,
+      label: "Selected frame",
+      createdAt: "2026-08-28T00:00:00.000Z",
+      previewSeed: "selected-frame",
+      blobId: "selected-frame-blob",
+    };
+    beats[0]!.generator.batches.push({
+      id: "selected-batch",
+      requestedAt: "2026-08-28T00:00:00.000Z",
+      status: "complete",
+      candidates: [selected],
+    });
+    beats[0]!.generator.selectedCandidateId = selected.id;
+
+    expect(storyboardBeatContinuityReady(beats, 1)).toBe(true);
+    expect(storyboardBeatContinuityReady(beats, 2)).toBe(false);
   });
 });

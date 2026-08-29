@@ -30,6 +30,8 @@ import {
 } from "../domain/references";
 import {
   composeStoryboardPrompt,
+  initialStoryboardFrameBeatIds,
+  storyboardBeatContinuityReady,
   storyboardDuration,
   storyboardTimecode,
 } from "../domain/storyboard";
@@ -781,7 +783,9 @@ export function SceneEditor({
         },
         entity.storyboard.length ? "Regenerate storyboard" : "Generate storyboard",
       );
-      setPendingInitialBeatIds(beats.map((beat) => beat.id));
+      // Later beats need the user's selected frame from the immediately
+      // preceding beat, so only the first opening frame can start automatically.
+      setPendingInitialBeatIds(initialStoryboardFrameBeatIds(beats));
     } catch (error) {
       setStoryboardError(
         error instanceof Error ? error.message : "The storyboard could not be generated.",
@@ -987,6 +991,11 @@ export function SceneEditor({
                     .reduce((total, item) => total + item.durationSeconds, 0);
                   const end = start + beat.durationSeconds;
                   const selectedFrame = selectedCandidate(beat.generator);
+                  const previousBeat = entity.storyboard[index - 1];
+                  const continuityReady = storyboardBeatContinuityReady(
+                    entity.storyboard,
+                    index,
+                  );
                   return (
                     <article className="storyboard-beat" key={beat.id}>
                       <div className="storyboard-beat__header">
@@ -1051,12 +1060,15 @@ export function SceneEditor({
                       </div>
                       <GeneratorCard
                         title="Opening frame"
-                        description={`Generate ${imageOptionCount} image ${imageOptionCount === 1 ? "option" : "options"} for the beginning of this beat.`}
+                        description={`Generate ${imageOptionCount} image ${imageOptionCount === 1 ? "option" : "options"} for the beginning of this beat.${previousBeat ? ` Uses ${previousBeat.name}'s selected opening frame and prompt as the continuity anchor.` : ""}`}
                         provider={show.config.providers.image}
                         slot={beat.generator}
                         optionCount={imageOptionCount}
                         prompt={beat.prompt}
                         referenceOptions={referenceOptions}
+                        disabledReason={continuityReady
+                          ? undefined
+                          : `Select an opening frame for ${previousBeat?.name ?? "the previous beat"} before generating this beat`}
                         onGenerate={() => generate(beat.generator.id, beat.prompt, referenceOptions)}
                         onSelect={(candidateId) => select(beat.generator.id, candidateId)}
                         onUpload={(file) => void upload(beat.generator.id, file)}
