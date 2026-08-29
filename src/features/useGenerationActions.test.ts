@@ -175,6 +175,73 @@ describe("storyboard generation references", () => {
     expect(description).not.toContain("very long beat prompt");
   });
 
+  it("bounds generated media descriptions while prioritizing normalized source direction", () => {
+    const sourcePrompt = [
+      "SOURCE_PRIORITY: preserve the exact seated blocking from the approved frame.",
+      "Keep Rachel on the captain's right.   Keep Uri on the captain's left.",
+      "source-detail ".repeat(42),
+    ].join("\n");
+    const reference = selectedSlot("location-image", sourcePrompt);
+    reference.candidate.provider = {
+      id: "openai",
+      model: "gpt-image-2",
+      conceptBrief: `CONCEPT_SECONDARY: ${"visual-detail ".repeat(55)}`,
+    };
+
+    const description = seedanceReferenceDescription(
+      reference.slot,
+      reference.candidate,
+      false,
+      [],
+    );
+
+    expect(description).toBeDefined();
+    expect(description?.length).toBeLessThanOrEqual(1000);
+    expect(description).toMatch(/^SOURCE_PRIORITY:/);
+    expect(description).toContain("CONCEPT_SECONDARY:");
+    expect(description).not.toMatch(/\s{2,}/u);
+  });
+
+  it("can omit selected media notes without dropping attached text-only notes", () => {
+    const show = createShow("Concise Seedance notes");
+    const location = createEntity("locations", 1);
+    if (location.kind !== "location") throw new Error("Expected a location");
+    location.prompt.text = "The bridge has a circular command dais and blue practical lights.";
+    show.common.locations.push(location);
+
+    const character = createEntity("characters", 1);
+    if (character.kind !== "character") throw new Error("Expected a character");
+    const selectedCharacter = selectedSlot(
+      "character-sheet",
+      "A bald navigator in a fitted navy flight uniform.",
+    );
+    character.characterSheet = selectedCharacter.slot;
+    show.common.characters.push(character);
+    const characterOption: ReferenceOption = {
+      id: `slot:${selectedCharacter.slot.id}`,
+      stableTargetId: selectedCharacter.slot.id,
+      label: "Uri sheet",
+      detail: "Selected image",
+      path: ["Common", "Characters", "Uri"],
+      mediaKind: "image",
+      available: true,
+      scope: "common",
+    };
+
+    expect(referenceText(
+      show,
+      {
+        text: "Use the bridge description and Uri's approved appearance.",
+        referenceIds: [`text:${location.id}`, characterOption.id],
+      },
+      [],
+      [characterOption],
+      false,
+    )).toEqual([
+      "The bridge has a circular command dais and blue practical lights.",
+    ]);
+  });
+
   it("keeps an explicitly reused storyboard frame's source description", () => {
     const show = createShow("Explicit storyboard reference");
     const scene = createEntity("scenes", 1);

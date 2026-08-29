@@ -39,6 +39,18 @@ import { useWorkspace } from "../state/workspace";
 
 const voicePromotionLocks = new Set<string>();
 const MAX_IMAGE_REFERENCES = 16;
+const MAX_SEEDANCE_REFERENCE_DESCRIPTION_LENGTH = 1_000;
+
+function compactReferenceDescription(value: string, maxLength: number) {
+  const normalized = value.trim().replace(/\s+/gu, " ");
+  if (normalized.length <= maxLength) return normalized;
+  const prefix = normalized.slice(0, Math.max(1, maxLength - 1)).trimEnd();
+  const lastSpace = prefix.lastIndexOf(" ");
+  const boundary = lastSpace >= Math.floor(maxLength * 0.7)
+    ? prefix.slice(0, lastSpace)
+    : prefix;
+  return `${boundary.trimEnd()}…`;
+}
 
 export function seedanceChannelForShow(
   show: ShowProject,
@@ -248,9 +260,15 @@ function selectedReferenceDescription(
         referenceOptions,
       ).trim()
     : undefined;
-  return [candidate.provider?.conceptBrief, sourceDescription]
+  const conceptBrief = candidate.provider?.conceptBrief?.trim();
+  const parts = [sourceDescription, conceptBrief]
     .filter((value): value is string => Boolean(value?.trim()))
-    .join(" ") || undefined;
+    .filter((value, index, values) => values.indexOf(value) === index);
+  if (!parts.length) return undefined;
+  return compactReferenceDescription(
+    parts.join(" "),
+    MAX_SEEDANCE_REFERENCE_DESCRIPTION_LENGTH,
+  );
 }
 
 export function seedanceReferenceDescription(
@@ -353,6 +371,7 @@ export function referenceText(
   prompt: PromptValue,
   implicitSlots: GeneratorSlot[] = [],
   referenceOptions: ReferenceOption[] = [],
+  includeSlotNotes = true,
 ) {
   const promptOccurrences = promptReferenceOccurrences(prompt, referenceOptions);
   const values = prompt.referenceIds
@@ -360,6 +379,7 @@ export function referenceText(
     .map((id) => resolvePromptReference(show, id))
     .map((value) => value && stripAttachedReferenceTokens(value, referenceOptions).trim())
     .filter((value): value is string => Boolean(value));
+  if (!includeSlotNotes) return Array.from(new Set(values));
   const implicitStoryboardSlotIds = new Set(
     implicitSlots
       .filter((slot) => slot.purpose === "storyboard-image")
@@ -545,12 +565,14 @@ export function useGenerationActions(showId: string) {
               prompt,
               context?.implicitReferenceSlots,
               referenceOptions,
+              currentSlot.purpose !== "scene-video",
             ),
             ...referenceText(
               currentShow,
               currentShow.config.stylePrompt,
               [],
               referenceOptions,
+              currentSlot.purpose !== "scene-video",
             ),
           ].filter((value): value is string => Boolean(value)))),
           references: imageReferences,

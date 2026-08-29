@@ -871,6 +871,33 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload.prompt).toContain(mediaReferences[0].description);
   });
 
+  it("compacts verbose media directions without dropping any reference manifest line", () => {
+    const mediaReferences = Array.from({ length: 10 }, (_, index) => {
+      const marker = `Reference detail marker ${index + 1}.`;
+      return {
+        stagingId: `staged_continuity_${index + 1}`,
+        name: `Continuity reference ${index + 1}`,
+        mediaKind: "image" as const,
+        role: "location reference",
+        mediaUrl: `https://private.example.test/continuity-${index + 1}.png?signed=yes`,
+        description: `${marker} `.padEnd(1000, String(index % 10)),
+      };
+    });
+
+    const prompt = composeSeedancePrompt(
+      { ...sceneRequest, mediaReferences },
+      0,
+    );
+
+    expect(prompt.length).toBeLessThanOrEqual(10_000);
+    mediaReferences.forEach((reference, index) => {
+      expect(prompt).toContain(
+        `Image ${index + 1} (media_urls item ${index + 1}, “${reference.name}”): Treat it as a location reference`,
+      );
+      expect(prompt).toContain(`Reference detail marker ${index + 1}.`);
+    });
+  });
+
   it("identifies storyboard images as timed opening frames", () => {
     const instructions = composeSeedanceMediaReferenceInstructions([
       {
@@ -940,6 +967,49 @@ describe("Seedance 2.5 scene generation", () => {
         durationSeconds: undefined,
       },
     ]);
+  });
+
+  it("compacts oversized media descriptions while preserving the exact limit", async () => {
+    const resolveImage = async () => ({
+      mediaKind: "image" as const,
+      mediaUrl: "https://trusted.example.test/private.png?signed=yes",
+    });
+    const exactDescription = "E".repeat(1000);
+    const [exact] = await hydrateGenerationMediaReferences(
+      [{
+        stagingId: "exact_description_123456",
+        name: "Exact description",
+        mediaKind: "image",
+        role: "content",
+        description: exactDescription,
+      }],
+      resolveImage,
+    );
+
+    expect(exact?.description).toBe(exactDescription);
+
+    const oversizedDescription = [
+      "PRESERVE_THIS_PRIORITY_DIRECTION.",
+      "continuity-detail ".repeat(90),
+    ].join("   \n");
+    const [compacted] = await hydrateGenerationMediaReferences(
+      [{
+        stagingId: "oversized_description_123456",
+        name: "Oversized description",
+        mediaKind: "image",
+        role: "content",
+        description: oversizedDescription,
+      }],
+      resolveImage,
+    );
+
+    const compactedDescription = compacted?.description;
+    expect(compactedDescription).toBeDefined();
+    if (!compactedDescription) throw new Error("Expected a compacted description");
+    expect(compactedDescription).toMatch(/^PRESERVE_THIS_PRIORITY_DIRECTION\./);
+    expect(compactedDescription.length).toBeLessThanOrEqual(1000);
+    expect(compactedDescription).not.toBe(oversizedDescription);
+    expect(compactedDescription).not.toMatch(/\s{2,}/u);
   });
 
   it("rejects missing, mismatched, and non-HTTPS staged media", async () => {

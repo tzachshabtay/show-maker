@@ -42,6 +42,8 @@ const MAX_STORYBOARD_BEATS = 8;
 const MAX_STORYBOARD_REFERENCES = 32;
 const MAX_STORYBOARD_PROMPT_LENGTH = 12_000;
 const MAX_STORYBOARD_BEAT_PROMPT_LENGTH = 2_000;
+const MAX_SEEDANCE_PROMPT_LENGTH = 10_000;
+const MAX_MEDIA_REFERENCE_DESCRIPTION_LENGTH = 1_000;
 const STORYBOARD_PLANNER_TIMEOUT_MS = 60_000;
 const SEEDANCE_API_BASE = "https://www.seedance2ai.io/api/v1";
 const SEEDANCE_MODEL = "seedance25";
@@ -871,6 +873,19 @@ function normalizedReferenceField(value: unknown, label: string, maxLength: numb
   return normalized;
 }
 
+function compactNormalizedText(value: string, maxLength: number) {
+  const normalized = value.trim().replace(/\s+/gu, " ");
+  if (!normalized || maxLength <= 0) return undefined;
+  if (normalized.length <= maxLength) return normalized;
+  if (maxLength === 1) return "…";
+  const prefix = normalized.slice(0, Math.max(1, maxLength - 1)).trimEnd();
+  const lastSpace = prefix.lastIndexOf(" ");
+  const boundary = lastSpace >= Math.floor(maxLength * 0.7)
+    ? prefix.slice(0, lastSpace)
+    : prefix;
+  return `${boundary.trimEnd()}…`;
+}
+
 function assertHttpsMediaUrl(value: string) {
   let url: URL;
   try {
@@ -945,11 +960,11 @@ export async function hydrateGenerationMediaReferences(
       throw new HttpError(`Reference ${rawReference.name || stagingId} has the wrong media type.`);
     }
     const description = typeof rawReference.description === "string"
-      ? rawReference.description.trim().replace(/\s+/g, " ")
+      ? compactNormalizedText(
+          rawReference.description,
+          MAX_MEDIA_REFERENCE_DESCRIPTION_LENGTH,
+        )
       : undefined;
-    if (description && description.length > 1000) {
-      throw new HttpError("Media reference descriptions must be 1000 characters or fewer.");
-    }
     hydrated.push({
       stagingId,
       name: normalizedReferenceField(rawReference.name, "name", 200),
@@ -991,17 +1006,41 @@ function referenceRoleInstruction(reference: GenerationMediaReference) {
 
 export function composeSeedanceMediaReferenceInstructions(
   references: GenerationMediaReference[] | undefined,
+  descriptionBudget = Number.POSITIVE_INFINITY,
 ) {
   const resolved = validateSeedanceMediaReferences(references);
   if (!resolved.length) return undefined;
   const indexes: Record<GenerationMediaKind, number> = { image: 0, audio: 0, video: 0 };
+  const descriptionPrefix = " Additional direction: ";
+  let remainingDescriptionBudget = Number.isFinite(descriptionBudget)
+    ? Math.max(0, Math.floor(descriptionBudget))
+    : Number.POSITIVE_INFINITY;
+  let remainingDescriptions = resolved.filter(
+    (reference) => Boolean(reference.description?.trim()),
+  ).length;
   const lines = resolved.map((reference, mediaUrlIndex) => {
     const kind = reference.mediaKind;
     indexes[kind] += 1;
     const label = `${kind[0]?.toUpperCase()}${kind.slice(1)} ${indexes[kind]}`;
-    const description = reference.description
-      ? ` Additional direction: ${reference.description}`
-      : "";
+    const rawDescription = reference.description?.trim();
+    let description = "";
+    if (rawDescription) {
+      const allottedExtra = Number.isFinite(remainingDescriptionBudget)
+        ? Math.floor(remainingDescriptionBudget / Math.max(1, remainingDescriptions))
+        : descriptionPrefix.length + MAX_MEDIA_REFERENCE_DESCRIPTION_LENGTH;
+      const textBudget = Math.min(
+        MAX_MEDIA_REFERENCE_DESCRIPTION_LENGTH,
+        Math.max(0, allottedExtra - descriptionPrefix.length),
+      );
+      const compacted = compactNormalizedText(rawDescription, textBudget);
+      if (compacted) {
+        description = `${descriptionPrefix}${compacted}`;
+        if (Number.isFinite(remainingDescriptionBudget)) {
+          remainingDescriptionBudget -= description.length;
+        }
+      }
+      remainingDescriptions -= 1;
+    }
     return `${label} (media_urls item ${mediaUrlIndex + 1}, “${reference.name}”): ${referenceRoleInstruction(reference)}${description}`;
   });
   return [
@@ -1093,32 +1132,44 @@ export function composeSeedancePrompt(
 ) {
   const style = request.stylePrompt?.trim();
   const references = request.referenceText?.filter((value) => value.trim());
-  const mediaReferenceInstructions = composeSeedanceMediaReferenceInstructions(
-    request.mediaReferences,
-  );
   const language = request.languageCode === "he" ? "Hebrew (Israel)" : "English";
-  const prompt = [
-    "Create one continuous, polished television scene clip.",
-    `Scene and director brief:\n${requirePrompt(request.prompt, 3)}`,
-    style ? `Shared show style:\n${style}` : undefined,
-    references?.length
-      ? `Project references and continuity notes:\n${references.join("\n\n")}`
-      : undefined,
-    mediaReferenceInstructions,
-    `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
-    `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
-    "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
-    "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
-    request.allowMusic === true ? undefined : NO_BACKGROUND_MUSIC_INSTRUCTION,
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  const assemblePrompt = (mediaReferenceInstructions: string | undefined) =>
+    [
+      "Create one continuous, polished television scene clip.",
+      `Scene and director brief:\n${requirePrompt(request.prompt, 3)}`,
+      style ? `Shared show style:\n${style}` : undefined,
+      references?.length
+        ? `Project references and continuity notes:\n${references.join("\n\n")}`
+        : undefined,
+      mediaReferenceInstructions,
+      `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
+      `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
+      "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
+      "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
+      request.allowMusic === true ? undefined : NO_BACKGROUND_MUSIC_INSTRUCTION,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  const promptWithoutDescriptions = assemblePrompt(
+    composeSeedanceMediaReferenceInstructions(request.mediaReferences, 0),
+  );
+  if (promptWithoutDescriptions.length > MAX_SEEDANCE_PROMPT_LENGTH) {
+    throw new HttpError(
+      "The scene prompt and its references exceed Seedance 2.5's 10,000-character limit.",
+    );
+  }
+  const prompt = assemblePrompt(
+    composeSeedanceMediaReferenceInstructions(
+      request.mediaReferences,
+      MAX_SEEDANCE_PROMPT_LENGTH - promptWithoutDescriptions.length,
+    ),
+  );
   if (prompt.includes("@")) {
     throw new HttpError(
       "Seedance scene prompts cannot contain unresolved @ references. Remove or reattach the highlighted reference and try again.",
     );
   }
-  if (prompt.length > 10_000) {
+  if (prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
     throw new HttpError(
       "The scene prompt and its references exceed Seedance 2.5's 10,000-character limit.",
     );
