@@ -250,7 +250,6 @@ export function createEntity(kind: LibraryKind, index: number): LibraryEntity {
     kind: "scene",
     name: `Scene ${index}`,
     prompt: emptyPrompt(),
-    nativeSoundDesign: emptyPrompt(),
     durationSeconds: 8,
     allowMusic: false,
     audioMode: "exact",

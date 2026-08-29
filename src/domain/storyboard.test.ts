@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createStoryboardBeat } from "./factories";
 import {
-  composeNativeSoundDesignPrompt,
   composeStoryboardPrompt,
   initialStoryboardFrameBeatIds,
   storyboardBeatContinuityReady,
@@ -47,24 +46,6 @@ describe("storyboard timeline", () => {
         "Storyboard timeline:\n0:00-0:04 The dog runs to @House\n0:04-0:07 The dog barks with @Bark sound\n0:07-0:10 The dog runs to @Jungle",
       ].join("\n\n"),
       referenceIds: ["slot:dog", "slot:house", "slot:bark", "slot:jungle"],
-    });
-  });
-
-  it("appends mandatory native sound direction and preserves its reference pills", () => {
-    expect(composeNativeSoundDesignPrompt(
-      { text: "The ship crosses frame.", referenceIds: ["slot:ship"] },
-      {
-        text: "Engine hum and @Laser shot",
-        referenceIds: ["slot:laser"],
-        referenceAttachments: [{ id: "slot:laser", label: "Laser shot" }],
-      },
-    )).toEqual({
-      text: [
-        "The ship crosses frame.",
-        "Mandatory native sound design (clearly audible and synchronized):\nEngine hum and @Laser shot",
-      ].join("\n\n"),
-      referenceIds: ["slot:ship", "slot:laser"],
-      referenceAttachments: [{ id: "slot:laser", label: "Laser shot" }],
     });
   });
 

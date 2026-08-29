@@ -897,14 +897,11 @@ describe("Seedance 2.5 scene generation", () => {
     expect(allowedPrompt).toContain(sceneRequest.prompt);
   });
 
-  it("serializes native dialogue as a timed sole-speaker Hebrew script with mandatory sound design", () => {
+  it("serializes native dialogue as a timed sole-speaker Hebrew script with native scene sound", () => {
     const request = {
       ...sceneRequest,
       audioMode: "native" as const,
-      prompt: [
-        sceneRequest.prompt,
-        "Mandatory native sound design (clearly audible and synchronized):\nLaser fire, console alarms, and engine room tone.",
-      ].join("\n\n"),
+      prompt: `${sceneRequest.prompt} Laser fire, console alarms, and engine room tone.`,
       nativeDialogue: [
         {
           speaker: "Rachel",
@@ -945,7 +942,7 @@ describe("Seedance 2.5 scene generation", () => {
       "Use the supplied voice-timbre reference named “Rachel native voice anchor”",
     );
     expect(payload.prompt).toContain("כל הדיאלוג חייב להיאמר בעברית");
-    expect(payload.prompt).toContain("Sound design is mandatory");
+    expect(payload.prompt).toContain("Native soundtrack:");
     expect(payload.prompt).toContain("Laser fire, console alarms");
     expect(payload.prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
   });

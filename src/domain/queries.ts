@@ -16,7 +16,6 @@ export interface GenerationContext {
   durationSeconds?: number;
   allowMusic?: boolean;
   audioMode?: SceneAudioMode;
-  nativeSoundDesign?: PromptValue;
   storyboard?: StoryboardBeat[];
   dialogueLines?: DialogueLine[];
   previousStoryboardBeat?: StoryboardBeat;
@@ -113,7 +112,6 @@ export function findGenerationContext(
           durationSeconds: scene.durationSeconds,
           allowMusic: scene.allowMusic === true,
           audioMode: scene.audioMode ?? "exact",
-          nativeSoundDesign: scene.nativeSoundDesign,
           storyboard,
           dialogueLines: scene.dialogueLines,
           implicitReferenceSlots: storyboard.map((beat) => beat.generator),

@@ -31,7 +31,6 @@ import {
 } from "../domain/references";
 import {
   composeStoryboardPrompt,
-  composeNativeSoundDesignPrompt,
   initialStoryboardFrameBeatIds,
   storyboardBeatContinuityReady,
   storyboardDuration,
@@ -60,8 +59,6 @@ import {
   nativeDialogueCues,
   useGenerationActions,
 } from "./useGenerationActions";
-
-const EMPTY_PROMPT: PromptValue = { text: "", referenceIds: [] };
 
 export type EntityUpdate<T extends LibraryEntity> = (
   recipe: (entity: T) => void,
@@ -741,7 +738,6 @@ export function SceneEditor({
     () => composeStoryboardPrompt(entity.prompt, entity.storyboard),
     [entity.prompt, entity.storyboard],
   );
-  const nativeSoundDesign = entity.nativeSoundDesign ?? EMPTY_PROMPT;
   const storyboardTotal = storyboardDuration(entity.storyboard);
   const storyboardFramesSelected = entity.storyboard.filter(
     (beat) => Boolean(selectedCandidate(beat.generator)?.blobId),
@@ -763,22 +759,9 @@ export function SceneEditor({
     storyboardTotal === entity.durationSeconds &&
     !storyboardHasEmptyPrompt &&
     storyboardFramesSelected === entity.storyboard.length;
-  const baseGenerationPrompt = sceneGenerationMode === "storyboard"
+  const generationPrompt = sceneGenerationMode === "storyboard"
     ? storyboardPrompt
     : entity.prompt;
-  const generationPrompt = useMemo(
-    () => sceneAudioMode === "native"
-      ? composeNativeSoundDesignPrompt(baseGenerationPrompt, nativeSoundDesign)
-      : baseGenerationPrompt,
-    [baseGenerationPrompt, nativeSoundDesign, sceneAudioMode],
-  );
-  const nativeSoundReferenceOptions = referenceOptions.filter((option) =>
-    option.mediaKind === "audio" &&
-    (
-      option.path.includes("Sound effects") ||
-      (entity.allowMusic === true && option.path.includes("Music"))
-    )
-  );
   const nativeDialogueSeedPlan = useMemo(
     () => nativeDialogueCues(
       show,
@@ -1111,7 +1094,7 @@ export function SceneEditor({
                 [
                   "native",
                   "Studio-style native audio",
-                  "Seedance jointly creates quoted dialogue, lip-sync, ambience, and effects; one take per speaker anchors voice timbre.",
+                  "Seedance generates dialogue, lip-sync, ambience, foley, and effects from the scene and storyboard prompts; selected voice takes only anchor speaker timbre.",
                 ],
               ] as const).map(([mode, label, description]) => {
                 return (
@@ -1147,101 +1130,57 @@ export function SceneEditor({
         </div>
       </div>
 
-      {sceneAudioMode === "native" ? (
-        <section className="native-audio-director">
-          <div className="native-audio-director__heading">
-            <div>
-              <h2>Seedance native soundtrack</h2>
-              <p>
-                Dialogue is sent as a timed, quoted {show.config.language?.code === "he" ? "Hebrew" : "English"} script so Seedance creates speech and lip movement together.
-                One selected ElevenLabs take per speaker is sent only as a voice/timbre anchor; exact wording and timing come from the script.
-              </p>
-            </div>
-            <Badge tone="neutral">Studio-style prompt</Badge>
+      {sceneAudioMode === "native" && (overfullNativeCues.length || nativeTimelineIsTight) ? (
+        <div className="native-audio-warning" role="status">
+          <TriangleAlert size={17} />
+          <div>
+            <strong>Dialogue timing is overfull</strong>
+            <p>
+              {knownDialogueSeconds.toFixed(2)}s of selected speech is assigned inside this {entity.durationSeconds}s scene,
+              before pauses, reactions, ambience, or effects. Seedance may compress, overlap, omit, or rewrite speech.
+            </p>
+            {overfullNativeCues.length ? (
+              <ul>
+                {overfullNativeCues.slice(0, 3).map((cue, index) => (
+                  <li key={`${cue.speaker}-${cue.startSeconds}-${index}`}>
+                    {cue.speaker}: {cue.selectedTakeDurationSeconds?.toFixed(2)}s take in a {(cue.endSeconds - cue.startSeconds).toFixed(2)}s window
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <small>Shorten the lines or lengthen their storyboard beats before generating.</small>
+            {nativeFitRecommendation ? (
+              <Button
+                size="small"
+                variant="ghost"
+                onClick={() =>
+                  update(
+                    (draft) => {
+                      draft.durationSeconds = nativeFitRecommendation.durationSeconds;
+                      nativeFitRecommendation.beatDurations?.forEach((duration, index) => {
+                        const beat = draft.storyboard[index];
+                        if (beat) beat.durationSeconds = duration;
+                      });
+                      draft.updatedAt = nowIso();
+                    },
+                    "Fit scene timing to native dialogue",
+                  )
+                }
+              >
+                Fit {sceneGenerationMode === "storyboard" ? "storyboard" : "scene"} to dialogue · {nativeFitRecommendation.durationSeconds}s
+              </Button>
+            ) : null}
           </div>
-          <PromptEditor
-            label="Native sound design"
-            value={nativeSoundDesign}
-            options={nativeSoundReferenceOptions}
-            rows={3}
-            hint="Describe mandatory ambience, foley, and effects. Type @ to attach a selected sound effect; attached music is available only when Allow music is on."
-            placeholder="Laser fire outside the ship, urgent console beeps, low engine hum, clothing movement, room tone…"
-            onChange={(value) =>
-              update(
-                (draft) => {
-                  draft.nativeSoundDesign = value;
-                  draft.updatedAt = nowIso();
-                },
-                "Edit native sound design",
-                `scene:${entity.id}:native-sound-design`,
-              )
-            }
-          />
-          <p className="native-audio-director__provider-note">
-            Current provider: seedance2ai.io API bridge. It is separate from the Seedance Studio service,
-            so Show Maker converts reference pills into provider-safe natural-language mappings.
-          </p>
-          {overfullNativeCues.length || nativeTimelineIsTight ? (
-            <div className="native-audio-warning" role="status">
-              <TriangleAlert size={17} />
-              <div>
-                <strong>Dialogue timing is overfull</strong>
-                <p>
-                  {knownDialogueSeconds.toFixed(2)}s of selected speech is assigned inside this {entity.durationSeconds}s scene,
-                  before pauses, reactions, ambience, or effects. Seedance may compress, overlap, omit, or rewrite speech.
-                </p>
-                {overfullNativeCues.length ? (
-                  <ul>
-                    {overfullNativeCues.slice(0, 3).map((cue, index) => (
-                      <li key={`${cue.speaker}-${cue.startSeconds}-${index}`}>
-                        {cue.speaker}: {cue.selectedTakeDurationSeconds?.toFixed(2)}s take in a {(cue.endSeconds - cue.startSeconds).toFixed(2)}s window
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                <small>Shorten the lines or lengthen their storyboard beats before generating.</small>
-                {nativeFitRecommendation ? (
-                  <Button
-                    size="small"
-                    variant="ghost"
-                    onClick={() =>
-                      update(
-                        (draft) => {
-                          draft.durationSeconds = nativeFitRecommendation.durationSeconds;
-                          nativeFitRecommendation.beatDurations?.forEach((duration, index) => {
-                            const beat = draft.storyboard[index];
-                            if (beat) beat.durationSeconds = duration;
-                          });
-                          draft.updatedAt = nowIso();
-                        },
-                        "Fit scene timing to native dialogue",
-                      )
-                    }
-                  >
-                    Fit {sceneGenerationMode === "storyboard" ? "storyboard" : "scene"} to dialogue · {nativeFitRecommendation.durationSeconds}s
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          ) : nativeTimingUnavailable ? (
-            <div className="native-audio-warning" role="status">
-              <TriangleAlert size={17} />
-              <div>
-                <strong>Dialogue timing is unavailable</strong>
-                <p>A selected line take could not be measured from its original local audio.</p>
-                <small>Re-upload or regenerate that take before starting a native scene generation.</small>
-              </div>
-            </div>
-          ) : nativeDialoguePlan.length && measuredNativeCueCount === nativeDialoguePlan.length ? (
-            <div className="native-audio-fit" role="status">
-              {nativeDialoguePlan.length} timed {nativeDialoguePlan.length === 1 ? "line" : "lines"} · {knownDialogueSeconds.toFixed(2)}s of measured speech in {entity.durationSeconds}s
-            </div>
-          ) : nativeDialoguePlan.length ? (
-            <div className="native-audio-fit" role="status">
-              {nativeDialoguePlan.length} timed {nativeDialoguePlan.length === 1 ? "line" : "lines"} · measuring selected takes for a timing check…
-            </div>
-          ) : null}
-        </section>
+        </div>
+      ) : sceneAudioMode === "native" && nativeTimingUnavailable ? (
+        <div className="native-audio-warning" role="status">
+          <TriangleAlert size={17} />
+          <div>
+            <strong>Dialogue timing is unavailable</strong>
+            <p>A selected line take could not be measured from its original local audio.</p>
+            <small>Re-upload or regenerate that take before starting a native scene generation.</small>
+          </div>
+        </div>
       ) : null}
 
       <section className="scene-workflow-section">

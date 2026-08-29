@@ -1635,8 +1635,7 @@ function composeNativeAudioPlan(
     lines.length
       ? `Authoritative timed dialogue script:\n${lines.join("\n")}`
       : "There is no authorized dialogue script. Do not invent speech, singing, muttering, or pseudo-language.",
-    "Sound design is mandatory: render every audible event requested in the scene brief or storyboard as a clear, synchronized diegetic effect <like this>, together with continuous room tone, environmental ambience, and action-appropriate foley. Keep effects and ambience audible under speech; dialogue must not erase them.",
-    "Treat any section labeled 'Mandatory native sound design' as compulsory, timestamp-aware soundtrack direction. When it names a supplied sound-effect reference, preserve that effect's recognizable sonic identity and synchronize it to its visible cause.",
+    "Native soundtrack: render every audible event requested in the scene brief or storyboard as a clear, synchronized diegetic effect <like this>, together with continuous room tone, environmental ambience, and action-appropriate foley. Keep effects and ambience audible under speech; dialogue must not erase them.",
   ].join("\n");
 }
 

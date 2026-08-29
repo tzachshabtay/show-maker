@@ -1181,20 +1181,13 @@ select:focus {
 .scene-audio-mode-picker small { color: var(--faint); font-size: 7px; line-height: 1.4; }
 .scene-audio-mode-picker > button.is-active small { color: var(--muted); }
 
-.native-audio-director { display: flex; margin-top: 14px; padding: 14px; flex-direction: column; gap: 12px; border: 1px solid rgba(241,166,90,.28); border-radius: 11px; background: linear-gradient(145deg, rgba(241,166,90,.07), rgba(17,20,22,.72)); }
-.native-audio-director__heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.native-audio-director__heading h2 { font-size: 13px; }
-.native-audio-director__heading p { max-width: 740px; margin-top: 4px; color: var(--muted); font-size: 9px; line-height: 1.5; }
-.native-audio-director__provider-note { padding-top: 9px; border-top: 1px solid rgba(255,255,255,.06); color: var(--faint); font-size: 8px; line-height: 1.45; }
-.native-audio-warning { display: grid; padding: 11px 12px; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 9px; border: 1px solid rgba(238,162,70,.34); border-radius: 9px; background: rgba(155,91,24,.12); color: #e8b46f; }
+.native-audio-warning { display: grid; margin-top: 10px; padding: 11px 12px; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 9px; border: 1px solid rgba(238,162,70,.34); border-radius: 9px; background: rgba(155,91,24,.12); color: #e8b46f; }
 .native-audio-warning > svg { margin-top: 1px; }
 .native-audio-warning strong { color: #f2c58a; font-size: 10px; }
 .native-audio-warning p, .native-audio-warning li, .native-audio-warning small { color: #bda47f; font-size: 8px; line-height: 1.45; }
 .native-audio-warning p { margin-top: 3px; }
 .native-audio-warning ul { margin: 6px 0 5px; padding-left: 16px; }
 .native-audio-warning .button { width: fit-content; margin-top: 8px; }
-.native-audio-fit { padding: 8px 10px; border: 1px solid rgba(89,184,137,.25); border-radius: 8px; background: rgba(58,137,96,.09); color: #8fc9aa; font-size: 8px; line-height: 1.4; }
-
 .scene-workflow-section { margin-top: 20px; }
 .scene-workflow-section__heading { margin-bottom: 10px; }
 .scene-workflow-section__heading h2 { font-size: 13px; }
