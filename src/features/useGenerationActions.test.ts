@@ -71,21 +71,19 @@ describe("Seedance request configuration", () => {
     expect(seedanceChannelForShow(show)).toBe("standard");
   });
 
-  it("gives repeated dialogue text distinct native take reference names", () => {
+  it("gives repeated same-speaker lines concise, distinct native take names", () => {
     const first = verbatimDialogueReferenceName(
       "Rachel",
-      "Hold your position.",
       "dialogue-slot-aaaaaaaa",
     );
     const second = verbatimDialogueReferenceName(
       "Rachel",
-      "Hold your position.",
       "dialogue-slot-bbbbbbbb",
     );
 
+    expect(first).toBe("Rachel dialogue take [aaaaaaaa]");
+    expect(second).toBe("Rachel dialogue take [bbbbbbbb]");
     expect(first).not.toBe(second);
-    expect(first).toContain("aaaaaaaa");
-    expect(second).toContain("bbbbbbbb");
   });
 });
 

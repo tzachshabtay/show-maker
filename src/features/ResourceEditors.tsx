@@ -185,6 +185,7 @@ function SeedanceRequestPreviewModal({
   const [copyError, setCopyError] = useState<string>();
   const [promptCopied, setPromptCopied] = useState(false);
   const [promptCopyError, setPromptCopyError] = useState<string>();
+  const promptSectionRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     setSelectedOption(preview?.requests[0]?.option ?? 1);
@@ -250,6 +251,14 @@ function SeedanceRequestPreviewModal({
     : promptPercent >= 90
       ? "is-near-limit"
       : "";
+
+  useEffect(() => {
+    const promptSection = promptSectionRef.current;
+    if (!open || loading || !request || !promptSection) return;
+    // This fixed modal owns the nearest scroll container. Scrolling the section
+    // into view does not move focus or the scene editor underneath the dialog.
+    promptSection.scrollIntoView({ behavior: "auto", block: "start", inline: "nearest" });
+  }, [loading, open, request]);
 
   return (
     <Modal
@@ -329,7 +338,10 @@ function SeedanceRequestPreviewModal({
               </div>
             ) : null}
 
-            <section className="seedance-request-preview__section">
+            <section
+              className="seedance-request-preview__section seedance-request-preview__section--prompt"
+              ref={promptSectionRef}
+            >
               <div className="seedance-request-preview__section-heading">
                 <div>
                   <h3>Full Seedance prompt</h3>

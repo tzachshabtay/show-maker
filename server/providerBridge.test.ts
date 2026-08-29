@@ -1127,10 +1127,11 @@ describe("Seedance 2.5 scene generation", () => {
     expect(payload.prompt).toContain("generative sound-effect guidance");
     expect(payload.prompt).toContain("synchronize the visible cause and reaction");
     expect(payload.prompt).toContain("preserve the relevant subject design");
-    expect(payload.prompt).toContain(mediaReferences[0].description);
+    expect(payload.prompt).not.toContain(mediaReferences[0].description);
+    expect(payload.prompt).not.toContain(mediaReferences[2].description);
   });
 
-  it("fills only the optional reference-description budget without dropping manifest lines", () => {
+  it("omits optional reference descriptions without dropping manifest lines", () => {
     const mediaReferences = Array.from({ length: 10 }, (_, index) => {
       const marker = `Reference detail marker ${index + 1}.`;
       return {
@@ -1151,17 +1152,11 @@ describe("Seedance 2.5 scene generation", () => {
     if (!request) throw new Error("Expected one Seedance preview request");
     const { prompt } = request.body;
 
-    expect(prompt.length).toBe(10_000);
-    expect(request.promptBudget.used).toBe(10_000);
+    expect(prompt.length).toBeLessThan(10_000);
+    expect(request.promptBudget.used).toBe(prompt.length);
     expect(request.promptBudget.max).toBe(10_000);
-    expect(request.promptBudget.baseCharacters).toBeLessThan(10_000);
-    expect(request.promptBudget.referenceDescriptionCharacters).toBe(
-      10_000 - request.promptBudget.baseCharacters,
-    );
-    expect(
-      request.promptBudget.baseCharacters +
-        request.promptBudget.referenceDescriptionCharacters,
-    ).toBe(request.promptBudget.used);
+    expect(request.promptBudget.baseCharacters).toBe(request.promptBudget.used);
+    expect(request.promptBudget.referenceDescriptionCharacters).toBe(0);
     expect(
       request.promptBudget.sections.reduce(
         (total, section) => total + section.characters,
@@ -1172,7 +1167,7 @@ describe("Seedance 2.5 scene generation", () => {
       expect(prompt).toContain(
         `Image ${index + 1} (media_urls item ${index + 1}, “${reference.name}”): Treat it as a location reference`,
       );
-      expect(prompt).toContain(`Reference detail marker ${index + 1}.`);
+      expect(prompt).not.toContain(`Reference detail marker ${index + 1}.`);
     });
   });
 
@@ -1223,7 +1218,12 @@ describe("Seedance 2.5 scene generation", () => {
     expect(prompt).toContain("Audio 1 = media_urls[16]");
     expect(prompt).toContain("[storyboard]");
     expect(prompt).toContain("[character]");
-    expect(prompt).toContain("[verbatim-dialogue]");
+    expect(prompt).toContain(
+      "[verbatim-dialogue] bind to its named timed dialogue cue; play unchanged",
+    );
+    expect(prompt).toContain(
+      "play supplied dialogue recordings unchanged instead of synthesizing speech",
+    );
     expect(prompt).toContain("Render every audible event in the scene/storyboard");
     expect(prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
     nativeDialogue.forEach((cue) => expect(prompt).toContain(`{${cue.text}}`));
@@ -1233,9 +1233,13 @@ describe("Seedance 2.5 scene generation", () => {
     });
     nativeDialogue.forEach((cue, index) => {
       expect(prompt).toContain(
-        `Audio: media_urls[${imageReferences.length + index}] “${cue.referenceName}”`,
+        `Audio: media_urls[${imageReferences.length + index}]; play unchanged.`,
       );
     });
+    expect(prompt).not.toContain(
+      "use this recording itself unchanged as final dialogue and lip-sync exactly to it",
+    );
+    expect(prompt.length).toBeLessThan(8_500);
   });
 
   it("rejects only an irreducibly oversized creative core without truncating it", () => {

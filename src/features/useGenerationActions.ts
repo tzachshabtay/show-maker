@@ -377,14 +377,11 @@ function orderedReferencedSlots(
 
 export function verbatimDialogueReferenceName(
   speaker: string,
-  text: string,
   sourceSlotId: string,
 ) {
   const takeKey = sourceSlotId.slice(-8);
-  return compactReferenceDescription(
-    `${speaker} verbatim dialogue [${takeKey}] — ${text.replace(/\s+/gu, " ").trim()}`,
-    200,
-  );
+  const speakerLabel = compactReferenceDescription(speaker, 150);
+  return `${speakerLabel} dialogue take [${takeKey}]`;
 }
 
 export interface NativeDialogueCuePlan extends ProviderNativeDialogueCue {
@@ -667,7 +664,6 @@ async function resolveSeedanceReferenceSources(
     const name = nativeDialogueSample
       ? verbatimDialogueReferenceName(
           dialogue.characterName,
-          sentence ?? "",
           referencedSlot.id,
         )
       : dialogue && sentence
@@ -877,7 +873,6 @@ async function prepareProviderGenerationRequest(
           ...(cue.direction ? { direction: cue.direction } : {}),
           referenceName: verbatimDialogueReferenceName(
             cue.speaker,
-            cue.text,
             cue.sourceSlotId,
           ),
           startSeconds: cue.startSeconds,

@@ -990,7 +990,7 @@ function referenceRoleRule(reference: GenerationMediaReference) {
   const role = reference.role.toLowerCase().replace(/[_-]+/g, " ");
   if (role.includes("dialogue")) {
     if (role.includes("verbatim")) {
-      return ["verbatim-dialogue", "use this supplied recording itself unchanged as final dialogue; preserve waveform, voice, words, timing, pitch, and cadence; animate exact lip-sync; never resynthesize or replace"] as const;
+      return ["verbatim-dialogue", "bind to its named timed dialogue cue; play unchanged"] as const;
     }
     return ["dialogue", "match the named speaker, words, emotion, cadence, and timing"] as const;
   }
@@ -1318,7 +1318,7 @@ function composeNativeAudioPlan(
     const referenceDirection = dialogueReference
       ? cue.referenceName
         ? profile === "compact"
-          ? ` Audio: media_urls[${dialogueReferenceIndex}] “${compactNormalizedText(dialogueReference.name, 120) ?? dialogueReference.name}”; use this recording itself unchanged as final dialogue and lip-sync exactly to it—never resynthesize or replace it.`
+          ? ` Audio: media_urls[${dialogueReferenceIndex}]; play unchanged.`
           : ` Use the supplied dialogue recording named “${dialogueReference.name}” itself, unchanged, as the final scene audio for this line. Preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery; begin it at ${cue.startSeconds.toFixed(3)}s, animate the named speaker's mouth to it exactly, and never resynthesize, paraphrase, translate, time-stretch, or replace it.`
         : profile === "compact"
           ? ` Voice: media_urls[${dialogueReferenceIndex}] “${compactNormalizedText(dialogueReference.name, 120) ?? dialogueReference.name}” (timbre only; ignore its words/timing).`
@@ -1475,27 +1475,18 @@ function composeSeedancePromptDetails(
     };
   };
   const promptForProfile = (profile: SeedancePromptProfile) => {
-    const withoutDescriptions = assemblePrompt(
+    const composition = assemblePrompt(
       composeSeedanceMediaReferenceInstructions(request.mediaReferences, 0, profile),
       profile,
     );
-    if (withoutDescriptions.prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
+    if (composition.prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
       return undefined;
     }
-    const withDescriptions = assemblePrompt(
-      composeSeedanceMediaReferenceInstructions(
-        request.mediaReferences,
-        MAX_SEEDANCE_PROMPT_LENGTH - withoutDescriptions.prompt.length,
-        profile,
-      ),
-      profile,
-    );
     return {
-      ...withDescriptions,
+      ...composition,
       profile,
-      baseCharacters: withoutDescriptions.prompt.length,
-      referenceDescriptionCharacters:
-        withDescriptions.prompt.length - withoutDescriptions.prompt.length,
+      baseCharacters: composition.prompt.length,
+      referenceDescriptionCharacters: 0,
     };
   };
   const composition = promptForProfile("full") ?? promptForProfile("compact");
