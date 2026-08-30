@@ -309,7 +309,7 @@ describe("storyboard generation references", () => {
     ]);
   });
 
-  it("replaces dialogue pills with an authoritative native-script marker", () => {
+  it("replaces dialogue pills with ordinary quoted dialogue", () => {
     const show = createShow("Native dialogue prompt");
     const character = createEntity("characters", 1);
     if (character.kind !== "character") throw new Error("Expected a character");
@@ -340,11 +340,9 @@ describe("storyboard generation references", () => {
 
     const prepared = scenePromptWithNativeDialogue(show, prompt, [option]);
 
-    expect(prepared).toContain(
-      "[Rachel speaks the authoritative timed line below]",
-    );
+    expect(prepared).toContain("“Hold your positions.”");
     expect(prepared).not.toContain(`@${option.label}`);
-    expect(prepared).not.toContain("Hold your positions.");
+    expect(prepared).not.toContain("authoritative timed line");
   });
 
   it("keeps each non-dialogue reference at its inline position as natural provider language", () => {
@@ -377,10 +375,40 @@ describe("storyboard generation references", () => {
       referenceAttachments: [{ id: option.id, label: option.label }],
     }, [option]);
 
-    expect(prepared).toContain(
-      "[location ref: 'Command bridge']",
-    );
+    expect(prepared).toContain("enters Command bridge and looks around");
     expect(prepared).not.toContain("@Command bridge");
+    expect(prepared).not.toContain("location ref");
+  });
+
+  it("uses a character's name instead of the UI-only sheet label", () => {
+    const show = createShow("Provider character names");
+    const character = createEntity("characters", 1);
+    if (character.kind !== "character") throw new Error("Expected a character");
+    character.name = "Uri";
+    character.characterSheet = selectedSlot(
+      "character-sheet",
+      "A calm navigator.",
+    ).slot;
+    show.common.characters.push(character);
+    const option: ReferenceOption = {
+      id: `slot:${character.characterSheet.id}`,
+      stableTargetId: character.characterSheet.id,
+      label: "Uri sheet",
+      detail: "Selected image",
+      path: ["Common", "Characters", character.name],
+      mediaKind: "image",
+      available: true,
+      scope: "common",
+    };
+
+    const prepared = scenePromptWithNativeDialogue(show, {
+      text: `The captain sits beside @${option.label}.`,
+      referenceIds: [option.id],
+      referenceAttachments: [{ id: option.id, label: option.label }],
+    }, [option]);
+
+    expect(prepared).toBe("The captain sits beside Uri.");
+    expect(prepared).not.toMatch(/sheet|character ref/iu);
   });
 
   it("allocates one crowded native beat proportionally to measured take durations", () => {

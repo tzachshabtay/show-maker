@@ -148,7 +148,7 @@ export function ConfigPage({ show }: { show: ShowProject }) {
           <span className="panel-heading__icon"><ImagePlus size={18} /></span>
           <div>
             <h2>Creative style</h2>
-            <p>The visual language shared by characters, locations, objects, and scenes.</p>
+            <p>Used only for still-image generation, including storyboard opening frames.</p>
           </div>
         </div>
 
@@ -170,7 +170,7 @@ export function ConfigPage({ show }: { show: ShowProject }) {
         <div className="style-reference-header">
           <div>
             <span className="field__label">Reference images</span>
-            <span className="field__hint">Used alongside the style prompt for every visual generation.</span>
+            <span className="field__hint">Used alongside the style prompt for still images only.</span>
           </div>
           <Button onClick={() => referenceInput.current?.click()}><Upload size={15} /> Add images</Button>
           <input

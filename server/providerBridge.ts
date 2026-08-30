@@ -986,86 +986,26 @@ export async function hydrateGenerationMediaReferences(
   return validateSeedanceMediaReferences(hydrated);
 }
 
-function referenceRoleRule(reference: GenerationMediaReference) {
+function conciseReferenceRole(reference: GenerationMediaReference) {
   const role = reference.role.toLowerCase().replace(/[_-]+/g, " ");
   if (role.includes("dialogue")) {
-    if (role.includes("verbatim")) {
-      return ["verbatim-dialogue", "bind to its named timed dialogue cue; play unchanged"] as const;
-    }
-    return ["dialogue", "match the named speaker, words, emotion, cadence, and timing"] as const;
+    return role.includes("verbatim")
+      ? "dialogue recording"
+      : "dialogue performance";
   }
-  if (role.includes("music")) {
-    return ["music", "match rhythm, instrumentation, mood, and structure"] as const;
-  }
-  if (role.includes("sound effect")) {
-    return ["sfx", "match sonic identity and synchronize the visible cause and reaction"] as const;
-  }
-  if (role.includes("voice")) {
-    return ["voice", "match only the named speaker's voice/timbre; ignore recorded words and timing"] as const;
-  }
-  if (role.includes("character") || role.includes("identity")) {
-    return ["character", "preserve face, body, costume, and defining identity"] as const;
-  }
-  if (role.includes("location") || role.includes("setting")) {
-    return ["location", "preserve architecture, layout, materials, lighting logic, and landmarks"] as const;
-  }
-  if (role.includes("object") || role.includes("prop")) {
-    return ["object", "preserve design, proportions, materials, and recognizable details"] as const;
-  }
-  if (role.includes("style")) {
-    return ["style", "match visual language while preserving the scene brief's content"] as const;
-  }
-  if (role.includes("storyboard")) {
-    return ["storyboard", "use as its numbered beat's opening frame; preserve composition, subjects, setting, and continuity, then animate that timeline beat"] as const;
-  }
-  if (role.includes("sound") || role.includes("audio") || role.includes("music")) {
-    return ["audio", "preserve requested sonic identity, rhythm, texture, and performance cues"] as const;
-  }
+  if (role.includes("music")) return "music";
+  if (role.includes("sound effect")) return "sound effect";
+  if (role.includes("voice")) return "voice timbre only";
+  if (role.includes("character") || role.includes("identity")) return "character identity";
+  if (role.includes("location") || role.includes("setting")) return "location and layout";
+  if (role.includes("object") || role.includes("prop")) return "object identity";
+  if (role.includes("style")) return "visual style";
+  if (role.includes("storyboard")) return "storyboard opening frame";
+  if (role.includes("sound") || role.includes("audio")) return "audio reference";
   if (role.includes("motion") || role.includes("scene") || role.includes("video")) {
-    return ["motion", "preserve relevant subject design, movement, staging, and timing"] as const;
+    return "motion and continuity";
   }
-  return [role || "reference", "preserve every relevant continuity detail for its stated role"] as const;
-}
-
-function referenceRoleInstruction(reference: GenerationMediaReference) {
-  const role = reference.role.toLowerCase().replace(/[_-]+/g, " ");
-  if (role.includes("dialogue")) {
-    if (role.includes("verbatim")) {
-      return "Use this supplied recording itself unchanged as the final scene dialogue: preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery; animate the named speaker's mouth to it exactly; never resynthesize, paraphrase, translate, time-stretch, or replace it.";
-    }
-    return "Treat it as dialogue performance guidance: synthesize intelligible speech in the requested language while matching the named speaker, wording, emotion, cadence, and timing as closely as possible.";
-  }
-  if (role.includes("music")) {
-    return "Treat it as generative music guidance: follow its rhythm, instrumentation, mood, and structure while creating the scene soundtrack.";
-  }
-  if (role.includes("sound effect")) {
-    return "Treat it as generative sound-effect guidance: match its sonic identity and synchronize the visible cause and reaction.";
-  }
-  if (role.includes("voice")) {
-    return "Treat it only as voice and timbre guidance for the named character; do not use its audition wording as scene dialogue.";
-  }
-  if (role.includes("character") || role.includes("identity")) {
-    return "Treat it as an identity reference: preserve the character's face, body, costume, and defining visual traits.";
-  }
-  if (role.includes("location") || role.includes("setting")) {
-    return "Treat it as a location reference: preserve the architecture, layout, materials, lighting logic, and defining landmarks.";
-  }
-  if (role.includes("object") || role.includes("prop")) {
-    return "Treat it as an object reference: preserve the object's exact design, proportions, materials, and recognizable details.";
-  }
-  if (role.includes("style")) {
-    return "Treat it as a style reference: match its visual language while preserving the scene brief's content.";
-  }
-  if (role.includes("storyboard")) {
-    return "Treat it as the opening frame for the corresponding numbered storyboard beat: match its composition, subjects, setting, and continuity at that beat's start, then animate the timed action in the matching timeline entry.";
-  }
-  if (role.includes("sound") || role.includes("audio") || role.includes("music")) {
-    return "Treat it as an audio reference: preserve its requested sonic identity, rhythm, texture, or performance cues.";
-  }
-  if (role.includes("motion") || role.includes("scene") || role.includes("video")) {
-    return "Treat it as a motion and continuity reference: preserve the relevant subject design, movement, staging, and temporal cues.";
-  }
-  return `Use it as the scene's ${role} reference and preserve all relevant continuity details.`;
+  return role || "media reference";
 }
 
 export function composeSeedanceMediaReferenceInstructions(
@@ -1083,13 +1023,10 @@ export function composeSeedanceMediaReferenceInstructions(
   let remainingDescriptions = resolved.filter(
     (reference) => Boolean(reference.description?.trim()),
   ).length;
-  const roleRules = new Map<string, string>();
-  const lines = resolved.map((reference, mediaUrlIndex) => {
+  const lines = resolved.map((reference) => {
     const kind = reference.mediaKind;
     indexes[kind] += 1;
     const label = `${kind[0]?.toUpperCase()}${kind.slice(1)} ${indexes[kind]}`;
-    const [roleTag, roleRule] = referenceRoleRule(reference);
-    if (profile === "compact") roleRules.set(roleTag, roleRule);
     const rawDescription = reference.description?.trim();
     let description = "";
     if (rawDescription) {
@@ -1109,25 +1046,18 @@ export function composeSeedanceMediaReferenceInstructions(
       }
       remainingDescriptions -= 1;
     }
-    if (profile === "full") {
-      return `${label} (media_urls item ${mediaUrlIndex + 1}, “${reference.name}”): ${referenceRoleInstruction(reference)}${description}`;
-    }
+    const role = conciseReferenceRole(reference);
+    const isVerbatimDialogue = reference.role
+      .toLowerCase()
+      .replace(/[_-]+/g, " ")
+      .includes("verbatim dialogue");
     const name = compactNormalizedText(reference.name, 120) ?? reference.name;
-    return `${label} = media_urls[${mediaUrlIndex}] “${name}” [${roleTag}].${description}`;
+    const namedAsset = isVerbatimDialogue ? "" : ` — “${name}”`;
+    return `${label}${namedAsset} — ${role}.${profile === "full" ? description : ""}`;
   });
-  if (profile === "full") {
-    return [
-      "Seedance media references, listed in the exact same order as media_urls:",
-      ...lines,
-      "Use every listed reference for its stated role. Do not substitute a merely similar character, location, object, sound, or shot.",
-    ].join("\n");
-  }
   return [
-    "Media manifest (exact media_urls order):",
+    "References (same order as media_urls):",
     ...lines,
-    "Role rules:",
-    ...Array.from(roleRules, ([tag, rule]) => `[${tag}] ${rule}.`),
-    "Use every reference; never substitute a merely similar identity, place, object, sound, or shot.",
   ].join("\n");
 }
 
@@ -1202,9 +1132,9 @@ function seedanceReferenceChannel(
 }
 
 const sceneExplorationBriefs = [
-  "Grounded coverage: favor clear geography, motivated camera movement, and restrained production-ready staging.",
-  "Dynamic coverage: use a visibly different camera path, blocking pattern, and visual rhythm wherever the brief leaves those choices open.",
-  "Bold coverage: pursue the most cinematic credible staging allowed by the brief, with a distinct composition and progression of action.",
+  "Grounded staging, clear geography, restrained camera.",
+  "Different camera path, blocking, and visual rhythm.",
+  "Bold cinematic staging and composition.",
 ] as const;
 
 interface NormalizedNativeDialogueCue {
@@ -1295,7 +1225,6 @@ function seedanceDialogueSyntax(value: string) {
 function composeNativeAudioPlan(
   request: GenerationRequest,
   language: string,
-  profile: "full" | "compact" = "full",
 ) {
   if (request.purpose !== "scene-video") return undefined;
   const cues = normalizedNativeDialogueCues(request);
@@ -1312,22 +1241,24 @@ function composeNativeAudioPlan(
     const dialogueReference = dialogueReferenceIndex >= 0
       ? request.mediaReferences?.[dialogueReferenceIndex]
       : undefined;
+    const dialogueReferenceOrdinal = dialogueReference && dialogueReferenceIndex >= 0
+      ? request.mediaReferences
+          ?.slice(0, dialogueReferenceIndex + 1)
+          .filter((reference) => reference.mediaKind === dialogueReference.mediaKind)
+          .length
+      : undefined;
+    const dialogueReferenceLabel = dialogueReference && dialogueReferenceOrdinal
+      ? `${dialogueReference.mediaKind[0]?.toUpperCase()}${dialogueReference.mediaKind.slice(1)} ${dialogueReferenceOrdinal}`
+      : undefined;
     const direction = cue.direction
       ? ` Delivery: ${seedanceDialogueSyntax(cue.direction)}.`
       : "";
-    const referenceDirection = dialogueReference
+    const referenceDirection = dialogueReference && dialogueReferenceLabel
       ? cue.referenceName
-        ? profile === "compact"
-          ? ` Audio: media_urls[${dialogueReferenceIndex}]; play unchanged.`
-          : ` Use the supplied dialogue recording named “${dialogueReference.name}” itself, unchanged, as the final scene audio for this line. Preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery; begin it at ${cue.startSeconds.toFixed(3)}s, animate the named speaker's mouth to it exactly, and never resynthesize, paraphrase, translate, time-stretch, or replace it.`
-        : profile === "compact"
-          ? ` Voice: media_urls[${dialogueReferenceIndex}] “${compactNormalizedText(dialogueReference.name, 120) ?? dialogueReference.name}” (timbre only; ignore its words/timing).`
-          : ` Use the supplied voice-timbre reference named “${dialogueReference.name}” only for this speaker's vocal identity; ignore its recorded words and timing.`
+        ? ` ${dialogueReferenceLabel}.`
+        : ` ${dialogueReferenceLabel}; voice timbre only.`
       : "";
-    const line = `${cue.startSeconds.toFixed(3)}-${cue.endSeconds.toFixed(3)}s — ONLY ${cue.speaker} speaks in ${language}: {${seedanceDialogueSyntax(cue.text)}}.${direction}${referenceDirection}`;
-    return profile === "compact"
-      ? line
-      : `${line} Every other character is silent with a closed, still mouth; show natural lip movement only on the named speaker.`;
+    return `${cue.startSeconds.toFixed(3)}-${cue.endSeconds.toFixed(3)}s — ${cue.speaker}: “${seedanceDialogueSyntax(cue.text)}”${direction}${referenceDirection}`;
   });
   const usesVerbatimDialogue = cues.some((cue) =>
     Boolean(cue.referenceName) &&
@@ -1336,40 +1267,21 @@ function composeNativeAudioPlan(
       reference.role.toLowerCase().replace(/[_-]+/g, " ").includes("dialogue")
     )
   );
-  if (profile === "full") {
-    return [
-      usesVerbatimDialogue
-        ? "Native soundtrack plan — generate picture, mouth motion, ambience, foley, and physical sound effects jointly in one pass; play the supplied dialogue recordings themselves instead of synthesizing replacement speech."
-        : "Native soundtrack plan — generate picture, speech, mouth motion, ambience, foley, and physical sound effects jointly in one pass.",
-      request.languageCode === "he"
-        ? "כל הדיאלוג חייב להיאמר בעברית ישראלית טבעית וברורה, בדיוק במילים שבין הסוגריים המסולסלים. אין לתרגם, לנסח מחדש, להוסיף או להמציא מילים."
-        : "All dialogue must be natural, intelligible English using exactly the words inside braces. Do not translate, paraphrase, add, or invent words.",
-      lines.length
-        ? `Authoritative timed dialogue script:\n${lines.join("\n")}`
-        : "There is no authorized dialogue script. Do not invent speech, singing, muttering, or pseudo-language.",
-      "Native soundtrack: render every audible event requested in the scene brief or storyboard as a clear, synchronized diegetic effect <like this>, together with continuous room tone, environmental ambience, and action-appropriate foley. Keep effects and ambience audible under speech; dialogue must not erase them.",
-    ].join("\n");
-  }
   return [
-    usesVerbatimDialogue
-      ? "Native audio: generate picture, mouth motion, ambience, foley, and physical sound effects; play supplied dialogue recordings unchanged instead of synthesizing speech."
-      : "Native audio: generate speech, mouth motion, ambience, foley, and physical sound effects jointly with picture.",
-    request.languageCode === "he"
-      ? "כל הדיאלוג חייב להיאמר בעברית ישראלית טבעית וברורה, בדיוק במילים שבין הסוגריים המסולסלים. אין לתרגם, לנסח מחדש, להוסיף או להמציא מילים."
-      : "All dialogue must be natural, intelligible English using exactly the words inside braces. Do not translate, paraphrase, add, or invent words.",
     lines.length
-      ? `Timed dialogue — exact words:\n${lines.join("\n")}\nDuring each interval, every character except the named speaker is silent with a closed, still mouth; lip-sync only the named speaker.`
-      : "There is no authorized dialogue script. Do not invent speech, singing, muttering, or pseudo-language.",
-    "Render every audible event in the scene/storyboard as a clear synchronized diegetic effect <like this>, with room tone, ambience, and action foley audible under speech.",
+      ? [
+          `Dialogue: natural ${language}; exact text and timing.${usesVerbatimDialogue ? " Use supplied dialogue recordings unchanged." : ""} Do not translate, paraphrase, add, or invent speech.`,
+          ...lines,
+          "Only the named speaker talks and lip-syncs during each interval; all others are silent.",
+        ].join("\n")
+      : "Dialogue: none; do not generate speech, singing, muttering, or pseudo-language.",
+    "Sound: generate requested synchronized diegetic effects, room tone, ambience, and foley; keep them audible under dialogue.",
   ].join("\n");
 }
-
-type SeedancePromptProfile = "full" | "compact";
 
 type SeedancePromptSectionId =
   | "media-manifest"
   | "scene-director"
-  | "style"
   | "continuity-references"
   | "native-audio-dialogue"
   | "option-safety";
@@ -1382,7 +1294,6 @@ interface SeedancePromptSection {
 
 interface SeedancePromptComposition {
   prompt: string;
-  profile: SeedancePromptProfile;
   baseCharacters: number;
   referenceDescriptionCharacters: number;
   sections: SeedancePromptSection[];
@@ -1405,96 +1316,52 @@ function composeSeedancePromptDetails(
   request: GenerationRequest,
   optionIndex: number,
 ): SeedancePromptComposition {
-  const style = request.stylePrompt?.trim();
+  // Shared show style is intentionally ignored here; it is an image-generation input.
   const references = request.referenceText?.filter((value) => value.trim());
-  const hasDialogue = normalizedNativeDialogueCues(request).length > 0;
   const language = request.languageCode === "he" ? "Hebrew (Israel)" : "English";
-  const assemblePrompt = (
-    mediaReferenceInstructions: string | undefined,
-    profile: SeedancePromptProfile,
-  ) => {
-    const sections = [
-      seedancePromptSection(
-        "media-manifest",
-        "Media reference manifest",
-        [mediaReferenceInstructions],
-      ),
-      seedancePromptSection(
-        "scene-director",
-        "Scene and director brief",
-        [
-          "Create one continuous, polished television scene clip.",
-          `Scene and director brief:\n${requirePrompt(request.prompt, 3)}`,
-        ],
-      ),
-      seedancePromptSection(
-        "style",
-        "Shared show style",
-        [style ? `Shared show style:\n${style}` : undefined],
-      ),
-      seedancePromptSection(
-        "continuity-references",
-        "Continuity and project reference notes",
-        [
-          references?.length
-            ? `Project references and continuity notes:\n${references.join("\n\n")}`
-            : undefined,
-        ],
-      ),
-      seedancePromptSection(
-        "native-audio-dialogue",
-        "Native audio and dialogue",
-        [
-          composeNativeAudioPlan(request, language, profile),
-          `Spoken language: ${language}. Any requested dialogue must be intelligible, natural ${language}; preserve supplied wording and do not invent pseudo-language.`,
-        ],
-      ),
-      seedancePromptSection(
-        "option-safety",
-        "Option direction and safety constraints",
-        [
-          `${optionPosition(request, optionIndex, "Generation option")}:\n${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
-          "Honor every explicit story, character, location, action, dialogue, style, and camera constraint. Vary only choices that the brief leaves unspecified.",
-          "Use stable faces, consistent character identity, natural motion, coherent anatomy, cinematic detail, and clean native audio. No deformation, duplicate characters, watermarks, logos, captions, or subtitles unless explicitly requested.",
-          request.allowMusic === true
-            ? undefined
-            : [
-                NO_BACKGROUND_MUSIC_INSTRUCTION,
-                hasDialogue
-                  ? "The requested spoken dialogue is diegetic and must remain present, clear, and intelligible."
-                  : undefined,
-              ].filter(Boolean).join(". "),
-        ],
-      ),
-    ]
-      .filter((section) => Boolean(section.text));
-    return {
-      prompt: sections.map((section) => section.text).join("\n\n"),
-      sections,
-      separatorCharacters: Math.max(0, sections.length - 1) * 2,
-    };
-  };
-  const promptForProfile = (profile: SeedancePromptProfile) => {
-    const composition = assemblePrompt(
-      composeSeedanceMediaReferenceInstructions(request.mediaReferences, 0, profile),
-      profile,
-    );
-    if (composition.prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
-      return undefined;
-    }
-    return {
-      ...composition,
-      profile,
-      baseCharacters: composition.prompt.length,
-      referenceDescriptionCharacters: 0,
-    };
-  };
-  const composition = promptForProfile("full") ?? promptForProfile("compact");
-  if (!composition) {
+  const sections = [
+    seedancePromptSection(
+      "media-manifest",
+      "References",
+      [composeSeedanceMediaReferenceInstructions(request.mediaReferences, 0, "compact")],
+    ),
+    seedancePromptSection(
+      "scene-director",
+      "Scene / storyboard",
+      [`Scene:\n${requirePrompt(request.prompt, 3)}`],
+    ),
+    seedancePromptSection(
+      "continuity-references",
+      "Continuity notes",
+      [references?.length ? `Continuity:\n${references.join("\n\n")}` : undefined],
+    ),
+    seedancePromptSection(
+      "native-audio-dialogue",
+      "Dialogue and sound",
+      [composeNativeAudioPlan(request, language)],
+    ),
+    seedancePromptSection(
+      "option-safety",
+      "Variation and music policy",
+      [
+        `Variation: ${sceneExplorationBriefs[optionIndex] ?? sceneExplorationBriefs[0]}`,
+        request.allowMusic === true ? undefined : NO_BACKGROUND_MUSIC_INSTRUCTION,
+      ],
+    ),
+  ].filter((section) => Boolean(section.text));
+  const prompt = sections.map((section) => section.text).join("\n\n");
+  if (prompt.length > MAX_SEEDANCE_PROMPT_LENGTH) {
     throw new HttpError(
-      "The scene/storyboard and authoritative dialogue cannot fit Seedance 2.5's 10,000-character limit even after compacting internal instructions. Shorten the scene or beat prompts; no Seedance task was started.",
+      "The scene/storyboard, references, and dialogue exceed Seedance 2.5's 10,000-character limit. Shorten the scene or beat prompts; no Seedance task was started.",
     );
   }
+  const composition = {
+    prompt,
+    baseCharacters: prompt.length,
+    referenceDescriptionCharacters: 0,
+    sections,
+    separatorCharacters: Math.max(0, sections.length - 1) * 2,
+  };
   if (composition.prompt.includes("@")) {
     throw new HttpError(
       "Seedance scene prompts cannot contain unresolved @ references. Remove or reattach the highlighted reference and try again.",

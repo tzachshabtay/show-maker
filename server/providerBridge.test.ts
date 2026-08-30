@@ -800,8 +800,8 @@ describe("Seedance 2.5 scene generation", () => {
       generate_audio: true,
     });
     expect(payload.prompt).toContain(sceneRequest.prompt);
-    expect(payload.prompt).toContain(sceneRequest.stylePrompt);
-    expect(payload.prompt).toContain("Hebrew (Israel)");
+    expect(payload.prompt).not.toContain(sceneRequest.stylePrompt);
+    expect(payload.prompt).not.toContain("Shared show style");
     expect(payload.prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
     expect(payload).not.toHaveProperty("quality_tier");
     expect(payload).not.toHaveProperty("seed");
@@ -896,15 +896,16 @@ describe("Seedance 2.5 scene generation", () => {
           ),
         ).toBe(request.promptBudget.used);
         expect(request.promptBudget.sections.map((section) => section.label)).toEqual([
-          "Media reference manifest",
-          "Scene and director brief",
-          "Shared show style",
-          "Continuity and project reference notes",
-          "Native audio and dialogue",
-          "Option direction and safety constraints",
+          "References",
+          "Scene / storyboard",
+          "Continuity notes",
+          "Dialogue and sound",
+          "Variation and music policy",
           "Section separators",
         ]);
-        expect(request.body.prompt).toContain("Authoritative timed dialogue script");
+        expect(request.body.prompt).toContain("Dialogue: natural Hebrew (Israel)");
+        expect(request.body.prompt).toContain("Audio 1.");
+        expect(request.body.prompt).not.toContain(sceneRequest.stylePrompt);
       });
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
@@ -979,27 +980,22 @@ describe("Seedance 2.5 scene generation", () => {
       "https://private.example.test/rachel-line.wav?signed=yes",
       "https://private.example.test/captain-line.wav?signed=yes",
     ]);
-    expect(payload.prompt).toContain("ONLY Rachel speaks in Hebrew (Israel)");
-    expect(payload.prompt).toContain("{הם יורים עלינו}");
+    expect(payload.prompt).toContain("Dialogue: natural Hebrew (Israel)");
+    expect(payload.prompt).toContain("Rachel: “הם יורים עלינו”");
     expect(payload.prompt).toContain("0.000-3.000s");
     expect(payload.prompt).toContain("3.000-6.000s");
-    expect(payload.prompt).toContain("Every other character is silent");
-    expect(payload.prompt).toContain(
-      `Use the supplied dialogue recording named “${rachelReferenceName}” itself, unchanged`,
-    );
-    expect(payload.prompt).toContain(
-      `Use the supplied dialogue recording named “${captainReferenceName}” itself, unchanged`,
-    );
-    expect(payload.prompt).toContain("Preserve its exact waveform, voice, words, timing, pitch, cadence, and delivery");
-    expect(payload.prompt).toContain("never resynthesize, paraphrase, translate, time-stretch, or replace it");
+    expect(payload.prompt).toContain("Only the named speaker talks and lip-syncs");
+    expect(payload.prompt).toContain("Audio 1.");
+    expect(payload.prompt).toContain("Audio 2.");
+    expect(payload.prompt).not.toContain(rachelReferenceName);
+    expect(payload.prompt).not.toContain(captainReferenceName);
+    expect(payload.prompt).not.toContain("exact waveform");
+    expect(payload.prompt).not.toContain("media_urls[");
     expect(payload.prompt).not.toMatch(/timbre only|ignore (?:its|their) (?:recorded )?words/iu);
-    expect(payload.prompt).toContain("כל הדיאלוג חייב להיאמר בעברית");
-    expect(payload.prompt).toContain("Native soundtrack:");
+    expect(payload.prompt).toContain("Do not translate, paraphrase, add, or invent speech");
     expect(payload.prompt).toContain("Laser fire, console alarms");
+    expect(payload.prompt).toContain("Sound: generate requested synchronized diegetic effects");
     expect(payload.prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
-    expect(payload.prompt).toContain(
-      "The requested spoken dialogue is diegetic and must remain present, clear, and intelligible.",
-    );
   });
 
   it("rejects native dialogue windows outside the scene before starting a task", () => {
@@ -1076,7 +1072,7 @@ describe("Seedance 2.5 scene generation", () => {
     );
     expect(allowedPayload.generate_audio).toBe(true);
     expect(allowedPayload.media_urls).toEqual([musicReference.mediaUrl]);
-    expect(allowedPayload.prompt).toContain("generative music guidance");
+    expect(allowedPayload.prompt).toContain("Audio 1 — “Bridge score” — music.");
   });
 
   it("switches to media-to-video and keeps every staged reference in prompt order", () => {
@@ -1114,19 +1110,18 @@ describe("Seedance 2.5 scene generation", () => {
 
     expect(payload.mode).toBe("media-to-video");
     expect(payload.media_urls).toEqual(mediaReferences.map(({ mediaUrl }) => mediaUrl));
-    expect(payload.prompt.indexOf("Image 1 (media_urls item 1")).toBeLessThan(
-      payload.prompt.indexOf("Audio 1 (media_urls item 2"),
+    expect(payload.prompt.indexOf("Image 1 — “Hero spaceship”")).toBeLessThan(
+      payload.prompt.indexOf("Audio 1 — “Engine signature”"),
     );
-    expect(payload.prompt.indexOf("Audio 1 (media_urls item 2")).toBeLessThan(
-      payload.prompt.indexOf("Video 1 (media_urls item 3"),
+    expect(payload.prompt.indexOf("Audio 1 — “Engine signature”")).toBeLessThan(
+      payload.prompt.indexOf("Video 1 — “Travel motion”"),
     );
-    expect(payload.prompt.indexOf("Seedance media references")).toBeLessThan(
-      payload.prompt.indexOf("Create one continuous"),
+    expect(payload.prompt.indexOf("References (same order as media_urls)")).toBeLessThan(
+      payload.prompt.indexOf("Scene:"),
     );
-    expect(payload.prompt).toContain("preserve the architecture");
-    expect(payload.prompt).toContain("generative sound-effect guidance");
-    expect(payload.prompt).toContain("synchronize the visible cause and reaction");
-    expect(payload.prompt).toContain("preserve the relevant subject design");
+    expect(payload.prompt).toContain("location and layout");
+    expect(payload.prompt).toContain("sound effect");
+    expect(payload.prompt).toContain("motion and continuity");
     expect(payload.prompt).not.toContain(mediaReferences[0].description);
     expect(payload.prompt).not.toContain(mediaReferences[2].description);
   });
@@ -1165,7 +1160,7 @@ describe("Seedance 2.5 scene generation", () => {
     ).toBe(request.promptBudget.used);
     mediaReferences.forEach((reference, index) => {
       expect(prompt).toContain(
-        `Image ${index + 1} (media_urls item ${index + 1}, “${reference.name}”): Treat it as a location reference`,
+        `Image ${index + 1} — “${reference.name}” — location and layout.`,
       );
       expect(prompt).not.toContain(`Reference detail marker ${index + 1}.`);
     });
@@ -1211,42 +1206,33 @@ describe("Seedance 2.5 scene generation", () => {
     }, 0);
 
     expect(prompt.length).toBeLessThanOrEqual(10_000);
-    expect(prompt).toContain("Media manifest (exact media_urls order)");
+    expect(prompt).toContain("References (same order as media_urls)");
     expect(prompt).toContain(sceneStart);
     expect(prompt).toContain(sceneEnd);
-    expect(prompt).toContain("Image 1 = media_urls[0]");
-    expect(prompt).toContain("Audio 1 = media_urls[16]");
-    expect(prompt).toContain("[storyboard]");
-    expect(prompt).toContain("[character]");
-    expect(prompt).toContain(
-      "[verbatim-dialogue] bind to its named timed dialogue cue; play unchanged",
-    );
-    expect(prompt).toContain(
-      "play supplied dialogue recordings unchanged instead of synthesizing speech",
-    );
-    expect(prompt).toContain("Render every audible event in the scene/storyboard");
+    expect(prompt).toContain("Image 1 — “Cast, location, or storyboard reference 1” — storyboard opening frame.");
+    expect(prompt).toContain("Image 16 — “Cast, location, or storyboard reference 16” — character identity.");
+    expect(prompt).toContain("Audio 1 — dialogue recording.");
+    expect(prompt).toContain("Audio 4 — dialogue recording.");
+    expect(prompt).toContain("Use supplied dialogue recordings unchanged");
+    expect(prompt).toContain("Sound: generate requested synchronized diegetic effects");
     expect(prompt).toContain(NO_BACKGROUND_MUSIC_INSTRUCTION);
-    nativeDialogue.forEach((cue) => expect(prompt).toContain(`{${cue.text}}`));
-    [...imageReferences, ...dialogueReferences].forEach((reference, index) => {
+    nativeDialogue.forEach((cue) => expect(prompt).toContain(`“${cue.text}”`));
+    imageReferences.forEach((reference) => {
       expect(prompt).toContain(reference.name);
-      expect(prompt).toContain(`media_urls[${index}]`);
     });
+    dialogueReferences.forEach((reference) => expect(prompt).not.toContain(reference.name));
     nativeDialogue.forEach((cue, index) => {
-      expect(prompt).toContain(
-        `Audio: media_urls[${imageReferences.length + index}]; play unchanged.`,
-      );
+      expect(prompt).toContain(`Audio ${index + 1}.`);
     });
-    expect(prompt).not.toContain(
-      "use this recording itself unchanged as final dialogue and lip-sync exactly to it",
-    );
-    expect(prompt.length).toBeLessThan(8_500);
+    expect(prompt).not.toContain("media_urls[");
+    expect(prompt.length).toBeLessThan(6_500);
   });
 
   it("rejects only an irreducibly oversized creative core without truncating it", () => {
     expect(() => composeSeedancePrompt({
       ...sceneRequest,
       prompt: `START${"א".repeat(10_000)}END`,
-    }, 0)).toThrow(/cannot fit.*10,000-character limit.*no Seedance task was started/iu);
+    }, 0)).toThrow(/exceed.*10,000-character limit.*no Seedance task was started/iu);
   });
 
   it("identifies storyboard images as timed opening frames", () => {
@@ -1262,8 +1248,8 @@ describe("Seedance 2.5 scene generation", () => {
       },
     ]);
 
-    expect(instructions).toContain("opening frame for the corresponding numbered storyboard beat");
-    expect(instructions).toContain("animate the timed action");
+    expect(instructions).toContain("storyboard opening frame");
+    expect(instructions).toContain("Opening frame for the corresponding numbered storyboard beat");
     expect(instructions).toContain("matching timeline entry");
   });
 
@@ -1538,9 +1524,8 @@ describe("Seedance 2.5 scene generation", () => {
       1,
     );
 
-    expect(prompt).toContain("Generation option 2 of 2");
-    expect(prompt).not.toContain("of 1");
-    expect(prompt).not.toContain("of 3");
+    expect(prompt).toContain("Variation: Different camera path, blocking, and visual rhythm.");
+    expect(prompt).not.toContain("Generation option");
   });
 
   it("rejects scene durations outside the provider contract", () => {
@@ -1552,9 +1537,14 @@ describe("Seedance 2.5 scene generation", () => {
     ).toThrow("4 to 30 seconds");
   });
 
-  it("rejects unresolved UI reference tokens before spending credits", () => {
+  it("ignores show style for scenes but rejects unresolved scene references", () => {
+    const payload = buildSeedanceVideoPayload(
+      { ...sceneRequest, stylePrompt: "Match @Style board" },
+      0,
+    );
+    expect(payload.prompt).not.toContain("@Style board");
     expect(() =>
-      buildSeedanceVideoPayload({ ...sceneRequest, stylePrompt: "Match @Style board" }, 0),
+      buildSeedanceVideoPayload({ ...sceneRequest, prompt: "Match @Character" }, 0),
     ).toThrow("unresolved @ references");
   });
 

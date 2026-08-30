@@ -367,6 +367,8 @@ function orderedReferencedSlots(
   const occurrences = promptReferenceOccurrences(prompt, referenceOptions);
   const ids = occurrences.map((occurrence) => occurrence.attachment.id);
   const represented = new Set(ids);
+  // Shared show style belongs to still-image generation. Scene video receives
+  // only references attached to the scene/storyboard itself.
   for (const referenceId of prompt.referenceIds) {
     if (!represented.has(referenceId)) ids.push(referenceId);
   }
@@ -563,33 +565,14 @@ function providerSafeReferenceLabel(value: string) {
     .slice(0, 120) || "selected media";
 }
 
-function inlineSeedanceReference(
-  role: ProviderMediaReference["role"] | undefined,
-  label: string,
+function seedanceReferenceName(
+  show: ShowProject,
+  referencedSlot: GeneratorSlot,
+  fallbackLabel: string,
 ) {
-  const safeLabel = providerSafeReferenceLabel(label);
-  switch (role) {
-    case "character-identity":
-      return `[character ref: '${safeLabel}']`;
-    case "location":
-      return `[location ref: '${safeLabel}']`;
-    case "object":
-      return `[object ref: '${safeLabel}']`;
-    case "sound-effect":
-      return `[SFX ref: '${safeLabel}']`;
-    case "music":
-      return `[music ref: '${safeLabel}']`;
-    case "voice":
-      return `[voice ref: '${safeLabel}']`;
-    case "motion":
-      return `[motion ref: '${safeLabel}']`;
-    case "storyboard":
-      return `[storyboard ref: '${safeLabel}']`;
-    case "style":
-      return `[style ref: '${safeLabel}']`;
-    default:
-      return `[media ref: '${safeLabel}']`;
-  }
+  return providerSafeReferenceLabel(
+    findGenerationContext(show, referencedSlot.id)?.ownerName ?? fallbackLabel,
+  );
 }
 
 export function scenePromptWithNativeDialogue(
@@ -606,15 +589,14 @@ export function scenePromptWithNativeDialogue(
       : undefined;
     const spokenText = dialogue?.spokenText.replace(/\s+/gu, " ");
     const replacement = dialogue && spokenText
-      ? `[${dialogue.characterName} speaks the authoritative timed line below]`
-      : inlineSeedanceReference(
-          referencedSlot
-            ? mediaReferenceRole(
-                { ...referencedSlot, purpose: "scene-video", mediaKind: "video" },
-                referencedSlot,
-                false,
-              )
-            : undefined,
+      ? `“${spokenText}”`
+      : referencedSlot
+      ? seedanceReferenceName(
+          show,
+          referencedSlot,
+          occurrence.option?.label ?? occurrence.attachment.label,
+        )
+      : providerSafeReferenceLabel(
           occurrence.option?.label ?? occurrence.attachment.label,
         );
     result = `${result.slice(0, occurrence.start)}${replacement}${result.slice(occurrence.end)}`;
@@ -668,7 +650,11 @@ async function resolveSeedanceReferenceSources(
         )
       : dialogue && sentence
       ? `${dialogue.characterName} — ${sentence}`
-      : option?.label ?? candidate?.fileName ?? candidate?.label ?? "Media reference";
+      : seedanceReferenceName(
+          show,
+          referencedSlot,
+          option?.label ?? candidate?.fileName ?? candidate?.label ?? "Media reference",
+        );
     if (!candidate?.blobId) {
       throw new Error(`${name} is selected but its local media file is unavailable.`);
     }
@@ -717,32 +703,9 @@ async function resolveSeedanceReferenceSources(
   for (const referencedSlot of context?.implicitReferenceSlots ?? []) {
     await addSlotReference(referencedSlot, true);
   }
-  for (const referenceId of [
-    ...show.config.stylePrompt.referenceIds,
-    ...prompt.referenceIds,
-  ]) {
+  for (const referenceId of prompt.referenceIds) {
     const referencedSlot = referencedSlotForId(show, referenceId);
     if (referencedSlot) await addSlotReference(referencedSlot, false);
-  }
-
-  for (const styleReference of show.config.styleReferences) {
-    if (!styleReference.blobId) {
-      throw new Error(`${styleReference.name} is configured as a style reference but has no local image.`);
-    }
-    if (usedBlobIds.has(styleReference.blobId)) continue;
-    const blob = await loadMediaBlob(styleReference.blobId);
-    if (!blob || !blob.type.startsWith("image/")) {
-      throw new Error(`${styleReference.name} could not be loaded as a Seedance image reference.`);
-    }
-    references.push({
-      blob,
-      blobId: styleReference.blobId,
-      name: styleReference.name,
-      mediaKind: "image",
-      role: "style",
-      description: "Shared visual style reference for this show.",
-    });
-    usedBlobIds.add(styleReference.blobId);
   }
 
   return references;
@@ -891,7 +854,7 @@ async function prepareProviderGenerationRequest(
             )
           : prompt.text,
         stylePrompt: currentSlot.purpose === "scene-video"
-          ? stripAttachedReferenceTokens(currentShow.config.stylePrompt, referenceOptions)
+          ? undefined
           : currentShow.config.stylePrompt.text,
         referenceText: Array.from(new Set([
           previousStoryboardBeatContext(context?.previousStoryboardBeat),
@@ -902,13 +865,15 @@ async function prepareProviderGenerationRequest(
             referenceOptions,
             currentSlot.purpose !== "scene-video",
           ),
-          ...referenceText(
-            currentShow,
-            currentShow.config.stylePrompt,
-            [],
-            referenceOptions,
-            currentSlot.purpose !== "scene-video",
-          ),
+          ...(currentSlot.purpose === "scene-video"
+            ? []
+            : referenceText(
+                currentShow,
+                currentShow.config.stylePrompt,
+                [],
+                referenceOptions,
+                true,
+              )),
         ].filter((value): value is string => Boolean(value)))),
         references: imageReferences,
         mediaReferences,

@@ -427,7 +427,7 @@ function SeedanceRequestPreviewModal({
               <div className="seedance-request-preview__section-heading">
                 <div>
                   <h3><Code2 size={15} /> media_urls order</h3>
-                  <p>Zero-based indexes below map each URL in the request body to the selected Show Maker asset.</p>
+                  <p>Zero-based request indexes are shown below. The prompt names the same ordered assets as Image 1, Audio 1, and Video 1, numbering each media type separately.</p>
                 </div>
               </div>
               {preview.mediaManifest.length ? (
@@ -1256,11 +1256,8 @@ export function SceneEditor({
     nativeDialoguePlan,
     sceneGenerationMode,
   ]);
-  const attachedReferenceIds = new Set([
-    ...show.config.stylePrompt.referenceIds,
-    ...generationPrompt.referenceIds,
-  ]);
-  const requiresMediaStaging = show.config.styleReferences.length > 0 ||
+  const attachedReferenceIds = new Set(generationPrompt.referenceIds);
+  const requiresMediaStaging =
     (sceneGenerationMode === "storyboard" && storyboardFramesSelected > 0) ||
     referenceOptions.some(
       (option) => attachedReferenceIds.has(option.id) && option.mediaKind !== "text",
